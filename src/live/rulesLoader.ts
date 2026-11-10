@@ -5,11 +5,17 @@ type Threshold = Schemas['Threshold']
 /** At most this many threshold requests at once, from one page. */
 const maxInFlight = 2
 /**
- * After a 429 (Kong's per-IP limit, shared by the whole site), wait this
- * long before the next request. Retry-After isn't kept by ApiError; Kong's
- * limit is per minute.
+ * After a 429 (Kong's per-IP limit, shared by the whole site), wait as long
+ * as its Retry-After says, or this long without one (Kong's limit is per minute).
  */
 const pauseAfter429Ms = 60_000
+/** Pause at least this long after a 429, even if Retry-After says 0. */
+const minPauseMs = 1_000
+/**
+ * Plus up to this much more, at random, so the PCs on a ward that hit the
+ * shared limit together don't all come back at the same moment.
+ */
+const pauseJitterMs = 5_000
 
 /**
  * Fetches patients' alert rules (GET /v1/patients/{id}/thresholds) when
@@ -75,7 +81,9 @@ export class RulesLoader {
         .catch((error: unknown) => {
           if (!(error instanceof ApiError)) return
           if (error.status === 429) {
-            this.pausedUntil = Date.now() + pauseAfter429Ms
+            const now = Date.now()
+            const asked = error.retryAt === undefined ? pauseAfter429Ms : error.retryAt - now
+            this.pausedUntil = now + Math.max(minPauseMs, asked) + Math.random() * pauseJitterMs
             this.queue.unshift(id)
           } else if (error.status === 403 || error.status === 404) {
             this.gaveUp.add(id)

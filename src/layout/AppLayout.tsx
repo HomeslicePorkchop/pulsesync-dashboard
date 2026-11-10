@@ -1,8 +1,8 @@
 import { NavLink, Outlet } from 'react-router'
-import { useAuth, useStaff } from '../auth/AuthContext'
+import { useStaff } from '../auth/AuthContext'
+import { SignOutButton } from '../components/SignOutButton'
 
 export function AppLayout() {
-  const { signOut } = useAuth()
   const staff = useStaff()
 
   return (
@@ -19,9 +19,7 @@ export function AppLayout() {
           <span>
             {staff.email || staff.uid} <span className="role">{staff.role}</span>
           </span>
-          <button type="button" className="secondary" onClick={() => void signOut()}>
-            Sign out
-          </button>
+          <SignOutButton />
         </div>
       </header>
       <main className="app-main">

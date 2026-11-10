@@ -1,5 +1,5 @@
 import { checkNoUnexpectedRequests, fakeFetch, json } from '../test/helpers'
-import { ApiError, AuthTokenError, createApiClient, unwrap } from './client'
+import { ApiError, AuthTokenError, createApiClient, parseRetryAfter, unwrap } from './client'
 
 function client(token: string | null, routes: Parameters<typeof fakeFetch>[0]) {
   const fetch = fakeFetch(routes)
@@ -77,6 +77,40 @@ describe('unwrap', () => {
     await expect(unwrap(api.GET('/v1/wards'))).rejects.toMatchObject({
       status: 502,
       message: 'Request failed (502)',
+    })
+  })
+})
+
+describe('parseRetryAfter', () => {
+  const now = Date.parse('2026-11-10T12:00:00Z')
+  it.each([
+    ['27', 27_000],
+    [' 5 ', 5_000],
+    ['Tue, 10 Nov 2026 12:00:30 GMT', 30_000],
+    ['Tue, 10 Nov 2026 11:59:00 GMT', 0],
+    ['86400', 2 * 60_000],
+  ])('reads %j as %i ms', (header, ms) => expect(parseRetryAfter(header, now)).toBe(ms))
+
+  it.each([null, '', 'soon', '-5', '1.5'])('ignores %j', (header) =>
+    expect(parseRetryAfter(header, now)).toBeUndefined(),
+  )
+
+  it('is kept on the ApiError, with when the wait ends', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const { api } = client('abc', {
+      'GET /v1/wards': () =>
+        new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '27' },
+        }),
+    })
+    await expect(unwrap(api.GET('/v1/wards'))).rejects.toMatchObject({
+      status: 429,
+      retryAfterMs: 27_000,
+      retryAt: Date.now() + 27_000,
     })
   })
 })

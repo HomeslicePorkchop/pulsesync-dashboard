@@ -164,7 +164,9 @@ describe('ward overview', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent("isn't on the PulseSync staff list")
     expect(alert).not.toHaveTextContent('not on staff')
-    await userEvent.click(within(alert).getByRole('button', { name: 'Sign out' }))
+    // Next to the message, not in it (or the alert would read the button out too).
+    expect(within(alert).queryByRole('button')).not.toBeInTheDocument()
+    await userEvent.click(within(alert.parentElement!).getByRole('button', { name: 'Sign out' }))
     expect(auth.backend.signOut).toHaveBeenCalled()
   })
 

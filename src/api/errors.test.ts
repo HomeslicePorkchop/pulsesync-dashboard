@@ -18,6 +18,19 @@ describe('describeError', () => {
   })
 })
 
+it.each([
+  [
+    new ApiError(429, undefined, 'x', 30_000),
+    'Too many requests. Wait 30 seconds, then try again.',
+  ],
+  [new ApiError(429, undefined, 'x', 1_000), 'Wait 1 second, then try again.'],
+  [new ApiError(429, undefined, 'x', 0), 'Too many requests. Try again shortly.'],
+  [new ApiError(429, undefined, 'x'), 'Too many requests. Try again shortly.'],
+  [new ApiError(503, 'busy', 'x', 2_500), 'The server is busy. Wait 3 seconds, then try again.'],
+])('says how long to wait: %o', (error, expected) => {
+  expect(describeError(error)).toContain(expected)
+})
+
 describe('isAccessError', () => {
   it.each([
     [new ApiError(401, undefined, 'x'), true],

@@ -27,6 +27,11 @@ export interface AuthState {
   signOut(notice?: string): Promise<void>
   /** The last sign-out's notice, until the next sign-in. */
   notice: string | null
+  /**
+   * How many sign-outs have failed since the last one that worked. While
+   * any have, RequireAuth shows a "Couldn't sign out" screen, not the page.
+   */
+  signOutFailures: number
 }
 
 export const AuthContext = createContext<AuthState | null>(null)

@@ -45,13 +45,48 @@ export class AuthTokenError extends Error {
 export class ApiError extends Error {
   readonly status: number
   readonly code: string | undefined
+  /** How long the reply's Retry-After asked to wait (429 from Kong, 503 from the API), if it had one. */
+  readonly retryAfterMs: number | undefined
+  /** When that wait ends (ms since the epoch), counted from when the reply arrived. */
+  readonly retryAt: number | undefined
 
-  constructor(status: number, code: string | undefined, message: string) {
+  constructor(status: number, code: string | undefined, message: string, retryAfterMs?: number) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.retryAfterMs = retryAfterMs
+    this.retryAt = retryAfterMs === undefined ? undefined : Date.now() + retryAfterMs
   }
+}
+
+/**
+ * The longest Retry-After honoured, so a bad header can't disable retrying
+ * for long: Kong's limit is per minute, and the API asks for a second.
+ */
+const maxRetryAfterMs = 2 * 60_000
+
+/**
+ * A Retry-After header's wait in ms: delay-seconds or an HTTP date (RFC 9110
+ * 10.2.3), at most 2 minutes; undefined if absent or unreadable. Kong
+ * exposes the header to the dashboard's origin (Access-Control-Expose-Headers).
+ * Only the IMF-fixdate form of a date is read, not the obsolete RFC 850 and
+ * asctime forms: Kong and the API both send delay-seconds.
+ */
+export function parseRetryAfter(value: string | null, now = Date.now()): number | undefined {
+  if (value === null) return undefined
+  const v = value.trim()
+  let ms: number
+  if (/^\d+$/.test(v)) ms = Number(v) * 1000
+  else {
+    // An HTTP date is always in GMT (RFC 9110 5.6.7); Date.parse alone would
+    // read things like "-5" or "1.5" as dates.
+    if (!/ GMT$/.test(v)) return undefined
+    const at = Date.parse(v)
+    if (Number.isNaN(at)) return undefined
+    ms = Math.max(0, at - now)
+  }
+  return Math.min(ms, maxRetryAfterMs)
 }
 
 /** Returns a reply's body, or throws an ApiError for an error reply. */
@@ -69,5 +104,10 @@ export async function unwrap<T>(
     typeof body.message === 'string' && body.message
       ? body.message
       : `Request failed (${response.status})`
-  throw new ApiError(response.status, code, message)
+  throw new ApiError(
+    response.status,
+    code,
+    message,
+    parseRetryAfter(response.headers.get('Retry-After')),
+  )
 }
