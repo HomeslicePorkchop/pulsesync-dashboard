@@ -20,7 +20,10 @@ export interface AuthState {
   /** undefined until the backend reports whether someone is signed in. */
   user: AuthUser | null | undefined
   signIn: AuthBackend['signIn']
-  signOut: AuthBackend['signOut']
+  /** Signs out; `notice` is shown on the login page, e.g. to say why. */
+  signOut(notice?: string): Promise<void>
+  /** The last sign-out's notice, until the next sign-in. */
+  notice: string | null
 }
 
 export const AuthContext = createContext<AuthState | null>(null)

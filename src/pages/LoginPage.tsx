@@ -1,15 +1,22 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Navigate, useLocation, type Location } from 'react-router'
 import { useAuth } from '../auth/AuthContext'
 import { signInErrorMessage } from '../auth/firebase'
 
 export function LoginPage() {
-  const { user, signIn } = useAuth()
+  const { user, signIn, notice } = useAuth()
   const location = useLocation()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const noticeRef = useRef<HTMLParagraphElement>(null)
+
+  // Screen readers don't announce a live region that renders with its text
+  // already in it, so focus the notice to have it read.
+  useEffect(() => {
+    if (user === null && notice) noticeRef.current?.focus()
+  }, [user, notice])
 
   if (user === undefined) return <p className="status">Loading…</p>
   if (user) return <Navigate to={returnPath(location.state)} replace />
@@ -30,6 +37,11 @@ export function LoginPage() {
     <main className="centered">
       <form className="card" onSubmit={handleSubmit} aria-labelledby="login-title">
         <h1 id="login-title">Sign in to PulseSync</h1>
+        {notice && (
+          <p className="notice" role="status" tabIndex={-1} ref={noticeRef}>
+            {notice}
+          </p>
+        )}
         <label>
           Email
           <input

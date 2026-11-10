@@ -1,6 +1,6 @@
 import { initializeApp, type FirebaseOptions } from 'firebase/app'
 import {
-  browserLocalPersistence,
+  browserSessionPersistence,
   initializeAuth,
   onAuthStateChanged,
   signInWithEmailAndPassword,
@@ -8,9 +8,13 @@ import {
 } from 'firebase/auth'
 import type { AuthBackend } from './AuthContext'
 
-/** An AuthBackend that signs staff in with Firebase Auth email and password. */
+/**
+ * An AuthBackend that signs staff in with Firebase Auth email and password.
+ * The session lasts only as long as the tab, so closing it on a shared ward PC
+ * signs the user out (see also IdleSignOut).
+ */
 export function firebaseAuthBackend(options: FirebaseOptions): AuthBackend {
-  const auth = initializeAuth(initializeApp(options), { persistence: browserLocalPersistence })
+  const auth = initializeAuth(initializeApp(options), { persistence: browserSessionPersistence })
   return {
     onUserChanged: (listener) =>
       onAuthStateChanged(auth, (user) =>

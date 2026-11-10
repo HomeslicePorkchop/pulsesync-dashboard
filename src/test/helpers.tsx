@@ -6,6 +6,7 @@ import { ApiContext } from '../api/ApiContext'
 import { createApiClient } from '../api/client'
 import type { AuthBackend, AuthUser } from '../auth/AuthContext'
 import { AuthProvider } from '../auth/AuthProvider'
+import { writeLastActivity } from '../auth/idle'
 
 export const nurse: AuthUser = { uid: 'uid-nurse', email: 'nurse@example.com' }
 
@@ -27,7 +28,7 @@ export function fakeAuth(initial: AuthUser | null = null) {
     signOut: vi.fn(async () => setUser(null)),
     getToken: async () => (user ? `token-for-${user.uid}` : null),
   } satisfies AuthBackend
-  return { backend, setUser }
+  return { backend, setUser, initialUser: initial }
 }
 
 type Handler = (request: Request) => Response | Promise<Response>
@@ -78,11 +79,15 @@ export function renderApp({
   path = '/',
   auth = fakeAuth(nurse),
   routes = {},
+  lastActivity = Date.now(),
 }: {
   path?: string
   auth?: ReturnType<typeof fakeAuth>
   routes?: Record<string, Handler>
+  /** For a user who starts signed in: when the session was last used (null for never). */
+  lastActivity?: number | null
 } = {}) {
+  if (auth.initialUser && lastActivity !== null) writeLastActivity(lastActivity)
   const fetch = fakeFetch({ ...staffRoutes, ...routes })
   const api = createApiClient({
     baseUrl: 'http://api.test',

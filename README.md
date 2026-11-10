@@ -16,6 +16,15 @@ The dev server must stay on port 5173: Kong allows browser requests only from th
 
 Sign in with a Firebase Auth email and password account. The API also needs the account on its staff list; anyone else sees "No access" after signing in. To add one, run `make seed-staff` in the backend (see its `infra/README.md`).
 
+### Sessions
+
+The dashboard runs on shared ward PCs, so sign-ins don't outlast their user:
+
+- **15 minutes without input signs you out.** Clicks, key presses, scrolling and touches count; moving the pointer doesn't, so a jittery mouse can't keep a session alive. After 14 minutes a warning hides the page and counts down the last minute; only its "Stay signed in" button keeps the session. The login page then says why you were signed out, and whoever signs in next starts at the ward overview. The limits are `IDLE_TIMEOUT_MS` and `IDLE_WARNING_MS` in `src/auth/idle.ts`.
+- **The idle clock survives with the session.** Firebase keeps the session in the tab's session storage (`browserSessionPersistence`), which survives a reload and comes back when a tab is reopened (Ctrl+Shift+T), restored after a crash, reloaded after the browser discarded it, or duplicated. The time of the last input is kept next to it, so in every one of those cases a tab idle for 15 minutes is signed out before it shows anything. A tab brought back within 15 minutes of its last input is still signed in.
+- **Laptops and hidden tabs.** Idle time is measured by the clock, so a laptop that sleeps past the timeout is signed out as soon as it wakes. Browsers check hidden tabs less often (Chrome about once a minute), so a hidden tab may be signed out up to a minute late; it's checked again the moment it's shown.
+- **There's no maximum session age yet,** and signing out doesn't revoke the session's tokens. The API accepts a valid ID token however long ago its user signed in.
+
 | Command                           | Does                                                               |
 | --------------------------------- | ------------------------------------------------------------------ |
 | `npm run dev`                     | Start the dev server                                               |
