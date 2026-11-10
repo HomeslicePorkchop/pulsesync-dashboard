@@ -212,3 +212,24 @@ label {
   margin: 0;
   overflow-wrap: anywhere;
 }
+
+.notice {
+  color: var(--muted);
+  border-left: 3px solid var(--accent);
+  padding-left: 0.75rem;
+}
+
+.idle-overlay {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  /* Opaque, so patient data isn't readable behind the warning. */
+  background: var(--bg);
+  z-index: 10;
+}
+
+.idle-overlay .card {
+  max-width: 24rem;
+}

@@ -4,18 +4,29 @@ import { ApiError, unwrap } from '../api/client'
 import { describeError, isAccessError } from '../api/errors'
 import { useApi } from '../api/useApi'
 import { StaffContext, useAuth, type AuthUser } from './AuthContext'
+import { idleSignOutNotice } from './idle'
+import { IdleSignOut } from './IdleSignOut'
 
 /**
- * Renders `children` only for a signed-in user on the staff list, sending
- * anyone signed out to /login and back here after they sign in.
+ * Renders `children` only for a signed-in user on the staff list whose session
+ * hasn't gone idle, sending anyone signed out to /login and back here after
+ * they sign in. After an idle sign-out the next person to sign in may be
+ * someone else, so they start at the overview instead.
  */
 export function RequireAuth({ children }: { children: ReactNode }) {
-  const { user } = useAuth()
+  const { user, notice } = useAuth()
   const location = useLocation()
 
   if (user === undefined) return <p className="status">Loading…</p>
-  if (user === null) return <Navigate to="/login" replace state={{ from: location }} />
-  return <StaffGate user={user}>{children}</StaffGate>
+  if (user === null) {
+    const state = notice === idleSignOutNotice ? undefined : { from: location }
+    return <Navigate to="/login" replace state={state} />
+  }
+  return (
+    <IdleSignOut>
+      <StaffGate user={user}>{children}</StaffGate>
+    </IdleSignOut>
+  )
 }
 
 function StaffGate({ user, children }: { user: AuthUser; children: ReactNode }) {
