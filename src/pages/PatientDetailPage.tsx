@@ -21,7 +21,7 @@ export function PatientDetailPage() {
         </section>
       )
     }
-    return <ApiErrorMessage error={patient.error} what="the patient" />
+    return <ApiErrorMessage error={patient.error} what="the patient" retry={patient} />
   }
 
   const p = patient.data

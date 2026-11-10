@@ -9,6 +9,15 @@ import {
   writeLastActivity,
 } from './idle'
 
+/**
+ * Saves the last input's time, unless there's none saved: a sign-out cleared
+ * it (see AuthProvider), and one that failed mustn't leave a time that keeps
+ * the session alive across a reload.
+ */
+function saveLastActivity(time: number) {
+  if (readLastActivity() !== null) writeLastActivity(time)
+}
+
 // Deliberate input only: pointer movement doesn't count, so a jittery mouse or
 // a bumped cart can't keep an unattended session alive.
 const activityEvents = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const
@@ -59,7 +68,7 @@ export function IdleSignOut({ children }: { children: ReactNode }) {
         // The clock was set back: count from now, and save that, so a
         // restored tab doesn't read the future time as "just now" each time.
         lastActivity.current = now
-        writeLastActivity(now)
+        saveLastActivity(now)
       }
       const left = IDLE_TIMEOUT_MS - (now - lastActivity.current)
       if (left <= 0) {
@@ -88,7 +97,7 @@ export function IdleSignOut({ children }: { children: ReactNode }) {
       lastActivity.current = now
       if (now - saved >= saveEveryMs) {
         saved = now
-        writeLastActivity(now)
+        saveLastActivity(now)
       }
     }
 
@@ -119,7 +128,7 @@ export function IdleSignOut({ children }: { children: ReactNode }) {
   const staySignedIn = () => {
     const now = Date.now()
     lastActivity.current = now
-    writeLastActivity(now)
+    saveLastActivity(now)
     warningShown.current = false
     setSecondsLeft(null)
     if (focusBefore.current instanceof HTMLElement) focusBefore.current.focus()

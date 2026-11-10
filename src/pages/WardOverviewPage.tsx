@@ -22,7 +22,9 @@ export function WardOverviewPage() {
     <section aria-labelledby="overview-title">
       <h1 id="overview-title">Ward overview</h1>
       {overview.status === 'loading' && <p className="status">Loading wards…</p>}
-      {overview.status === 'error' && <ApiErrorMessage error={overview.error} what="the wards" />}
+      {overview.status === 'error' && (
+        <ApiErrorMessage error={overview.error} what="the wards" retry={overview} />
+      )}
       {overview.status === 'success' && <Wards {...overview.data} />}
     </section>
   )

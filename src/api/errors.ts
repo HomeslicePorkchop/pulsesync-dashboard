@@ -23,12 +23,22 @@ export function describeError(error: Error): string {
     case 403:
       return "Your account isn't on the PulseSync staff list. Ask an administrator to add you."
     case 429:
-      return 'Too many requests. Wait a minute, then try again.'
+      return `Too many requests. ${whenToTryAgain(error)}`
     case 503:
       return error.code === 'busy'
-        ? 'The server is busy. Try again shortly.'
-        : "The server can't check sign-ins right now. Try again shortly."
+        ? `The server is busy. ${whenToTryAgain(error)}`
+        : `The server can't check sign-ins right now. ${whenToTryAgain(error)}`
     default:
       return `The server couldn't handle the request (${error.status}). Try again.`
   }
+}
+
+/**
+ * How long to wait, if the reply said (Retry-After), to match RetryButton's
+ * countdown. Stated once, in words: the countdown itself isn't announced.
+ */
+function whenToTryAgain(error: ApiError): string {
+  const seconds = Math.ceil((error.retryAfterMs ?? 0) / 1000)
+  if (seconds <= 0) return 'Try again shortly.'
+  return `Wait ${seconds} ${seconds === 1 ? 'second' : 'seconds'}, then try again.`
 }

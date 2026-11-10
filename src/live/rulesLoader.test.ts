@@ -16,6 +16,8 @@ function setup() {
 
 beforeEach(() => {
   vi.useFakeTimers()
+  // No jitter on pauses, unless a test says otherwise.
+  vi.spyOn(Math, 'random').mockReturnValue(0)
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -69,6 +71,49 @@ describe('RulesLoader', () => {
     expect(t.fetchRules).toHaveBeenCalledTimes(2)
     await vi.advanceTimersByTimeAsync(1)
     expect(t.fetchRules.mock.calls.map(([id]) => id)).toEqual(['p1', 'p2', 'p1'])
+  })
+
+  it('pauses as long as a 429’s Retry-After says', async () => {
+    const t = setup()
+    t.loader.request('p1')
+    t.pending.get('p1')!.reject(new ApiError(429, undefined, 'limited', 5_000))
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(t.fetchRules).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.fetchRules).toHaveBeenCalledTimes(2)
+  })
+
+  it('pauses at least a second, even if Retry-After says 0', async () => {
+    const t = setup()
+    t.loader.request('p1')
+    t.pending.get('p1')!.reject(new ApiError(429, undefined, 'limited', 0))
+    await vi.advanceTimersByTimeAsync(999)
+    expect(t.fetchRules).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.fetchRules).toHaveBeenCalledTimes(2)
+  })
+
+  it('adds up to 5 s to a pause at random, so PCs don’t all come back at once', async () => {
+    vi.mocked(Math.random).mockReturnValue(0.5)
+    const t = setup()
+    t.loader.request('p1')
+    t.pending.get('p1')!.reject(new ApiError(429, undefined, 'limited', 5_000))
+    await vi.advanceTimersByTimeAsync(7_499)
+    expect(t.fetchRules).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.fetchRules).toHaveBeenCalledTimes(2)
+  })
+
+  it('counts a Retry-After from when the reply arrived', async () => {
+    const t = setup()
+    t.loader.request('p1')
+    const error = new ApiError(429, undefined, 'limited', 5_000)
+    await vi.advanceTimersByTimeAsync(3_000) // e.g. other replies landing first
+    t.pending.get('p1')!.reject(error)
+    await vi.advanceTimersByTimeAsync(1_999)
+    expect(t.fetchRules).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.fetchRules).toHaveBeenCalledTimes(2)
   })
 
   it.each([403, 404])('never asks again for a patient after a %i', async (status) => {
