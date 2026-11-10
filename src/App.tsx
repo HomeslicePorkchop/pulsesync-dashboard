@@ -1,0 +1,28 @@
+import { Route, Routes } from 'react-router'
+import { RequireAuth } from './auth/RequireAuth'
+import { AppLayout } from './layout/AppLayout'
+import { LoginPage } from './pages/LoginPage'
+import { NotFoundPage } from './pages/NotFoundPage'
+import { PatientDetailPage } from './pages/PatientDetailPage'
+import { SettingsPage } from './pages/SettingsPage'
+import { WardOverviewPage } from './pages/WardOverviewPage'
+
+export function App() {
+  return (
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route
+        element={
+          <RequireAuth>
+            <AppLayout />
+          </RequireAuth>
+        }
+      >
+        <Route index element={<WardOverviewPage />} />
+        <Route path="patients/:id" element={<PatientDetailPage />} />
+        <Route path="settings" element={<SettingsPage />} />
+        <Route path="*" element={<NotFoundPage />} />
+      </Route>
+    </Routes>
+  )
+}
