@@ -20,6 +20,8 @@
     "sync:api": "scripts/sync-api.sh"
   },
   "dependencies": {
+    "@bufbuild/protobuf": "^2.16.0",
+    "@pulsesync/schemas": "file:vendor/pulsesync-schemas",
     "firebase": "^13.2.0",
     "openapi-fetch": "^0.17.0",
     "react": "^19.3.1",

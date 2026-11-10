@@ -73,8 +73,9 @@ describe('staff check', () => {
   it('shows a failed token refresh as a sign-in problem, not an API outage', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const auth = fakeAuth(nurse)
-    auth.backend.getToken = () =>
-      Promise.reject(new Error('Firebase: Error (auth/network-request-failed).'))
+    auth.backend.getToken.mockRejectedValue(
+      new Error('Firebase: Error (auth/network-request-failed).'),
+    )
     renderApp({ auth })
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent("Couldn't refresh your sign-in.")
