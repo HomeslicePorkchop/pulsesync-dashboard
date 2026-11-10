@@ -24,6 +24,16 @@ const routes = {
   'GET /v1/patients/p1/thresholds': () => json({ thresholds: [hrCritical, spo2Critical] }),
 }
 
+/**
+ * The page's live feed's first socket, once its effect has run: the ward
+ * cards can render before it does (it did on a cold CI run).
+ */
+async function firstSocket(live: ReturnType<typeof renderApp>['live']) {
+  for (let i = 0; i < 20 && live.sockets.length === 0; i++) await act(async () => {})
+  expect(live.sockets.length).toBeGreaterThan(0)
+  return live.sockets[0]
+}
+
 function wait(ms: number) {
   act(() => vi.advanceTimersByTime(ms))
 }
@@ -33,7 +43,7 @@ async function live(options: Parameters<typeof renderApp>[0] = {}) {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
   const app = renderApp({ routes, ...options })
   await screen.findByRole('article', { name: 'ICU' })
-  const socket = app.live.socket
+  const socket = await firstSocket(app.live)
   socket.open()
   await act(async () => {}) // the token
   socket.receive({ subscribed: {} })
@@ -143,7 +153,7 @@ describe('live ward overview', () => {
       await act(async () => {})
     }
     const feed = app.live
-    const socket = feed.socket
+    const socket = await firstSocket(feed)
     socket.open()
     await act(async () => {})
     socket.receive({ subscribed: {} })
@@ -240,7 +250,7 @@ describe('live ward overview', () => {
       },
     })
     await screen.findByRole('article', { name: 'ICU' })
-    const socket = app.live.socket
+    const socket = await firstSocket(app.live)
     socket.open()
     await act(async () => {})
     socket.receive({ subscribed: {} })
