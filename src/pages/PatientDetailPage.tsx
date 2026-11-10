@@ -1,0 +1,44 @@
+import { Link, useParams } from 'react-router'
+import { ApiError, unwrap } from '../api/client'
+import { useApi } from '../api/useApi'
+import { ApiErrorMessage } from './ApiErrorMessage'
+
+export function PatientDetailPage() {
+  const id = useParams().id ?? ''
+  const patient = useApi(`patient:${id}`, (client, signal) =>
+    unwrap(client.GET('/v1/patients/{id}', { params: { path: { id } }, signal })),
+  )
+
+  if (patient.status === 'loading') return <p className="status">Loading patient…</p>
+  if (patient.status === 'error') {
+    if (patient.error instanceof ApiError && patient.error.status === 404) {
+      return (
+        <section>
+          <h1>Patient not found</h1>
+          <p>
+            There's no patient with this ID. <Link to="/">Back to the ward overview</Link>
+          </p>
+        </section>
+      )
+    }
+    return <ApiErrorMessage error={patient.error} what="the patient" />
+  }
+
+  const p = patient.data
+  return (
+    <section aria-labelledby="patient-title">
+      <p>
+        <Link to="/">← Ward overview</Link>
+      </p>
+      <h1 id="patient-title">{p.display_name || p.id}</h1>
+      <dl className="details">
+        <dt>Patient ID</dt>
+        <dd>{p.id}</dd>
+        <dt>Ward</dt>
+        <dd>{p.ward ?? 'None'}</dd>
+        <dt>Devices</dt>
+        <dd>{p.device_ids.length > 0 ? p.device_ids.join(', ') : 'None'}</dd>
+      </dl>
+    </section>
+  )
+}
