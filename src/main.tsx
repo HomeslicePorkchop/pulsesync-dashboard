@@ -7,6 +7,8 @@ import { createApiClient } from './api/client'
 import { AuthProvider } from './auth/AuthProvider'
 import { firebaseAuthBackend } from './auth/firebase'
 import { loadConfig } from './config'
+import { LiveContext, type CreateFeed } from './live/LiveContext'
+import { LiveFeed, liveUrl } from './live/LiveFeed'
 import './index.css'
 
 const root = createRoot(document.getElementById('root')!)
@@ -29,13 +31,18 @@ if (!result.ok) {
 } else {
   const auth = firebaseAuthBackend(result.config.firebase)
   const api = createApiClient({ baseUrl: result.config.apiBaseUrl, getToken: auth.getToken })
+  const url = liveUrl(result.config.apiBaseUrl)
+  const createFeed: CreateFeed = (callbacks) =>
+    new LiveFeed({ url, getToken: auth.getToken, ...callbacks })
   root.render(
     <StrictMode>
       <AuthProvider backend={auth}>
         <ApiContext.Provider value={api}>
-          <BrowserRouter>
-            <App />
-          </BrowserRouter>
+          <LiveContext.Provider value={createFeed}>
+            <BrowserRouter>
+              <App />
+            </BrowserRouter>
+          </LiveContext.Provider>
         </ApiContext.Provider>
       </AuthProvider>
     </StrictMode>,

@@ -182,22 +182,6 @@ label {
   margin: 0 auto;
 }
 
-.ward-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
-  gap: 1rem;
-}
-
-.ward ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.ward li {
-  padding: 0.25rem 0;
-}
-
 .details {
   display: grid;
   grid-template-columns: max-content 1fr;
@@ -232,4 +216,171 @@ label {
 
 .idle-overlay .card {
   max-width: 24rem;
+}
+
+/* Ward overview: tiles and the alerts panel. State is always also shown as
+   text, so colour isn't the only signal. */
+:root {
+  --critical: #b42318;
+  --critical-bg: #fef3f2;
+  --warning: #b54708;
+  --warning-bg: #fffaeb;
+  --normal: #067647;
+  --offline: #5b6470;
+  --offline-bg: #f2f4f7;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --critical: #f97066;
+    --critical-bg: #3a1514;
+    --warning: #fdb022;
+    --warning-bg: #3a2a0e;
+    --normal: #47cd89;
+    --offline: #9aa4b0;
+    --offline-bg: #22272e;
+  }
+}
+
+.overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+}
+
+@media (min-width: 64rem) {
+  .overview {
+    grid-template-columns: minmax(0, 1fr) 20rem;
+    align-items: start;
+  }
+}
+
+.ward-list {
+  display: grid;
+  gap: 1.5rem;
+}
+
+.tile-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  gap: 0.75rem;
+}
+
+.tile {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 6px solid var(--normal);
+  border-radius: 8px;
+  padding: 0.75rem;
+}
+
+.tile-critical {
+  border-color: var(--critical);
+  background: var(--critical-bg);
+}
+
+.tile-warning {
+  border-color: var(--warning);
+  background: var(--warning-bg);
+}
+
+.tile-disconnected,
+.tile-stale,
+.tile-waiting,
+.tile-no-device {
+  border-left-color: var(--offline);
+  background: var(--offline-bg);
+}
+
+.tile-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-weight: 600;
+}
+
+.tile-state {
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.tile-critical .tile-state {
+  color: var(--critical);
+}
+
+.tile-warning .tile-state {
+  color: var(--warning);
+}
+
+.tile-normal .tile-state {
+  color: var(--normal);
+}
+
+.tile-disconnected .tile-state,
+.tile-stale .tile-state,
+.tile-waiting .tile-state,
+.tile-no-device .tile-state {
+  color: var(--offline);
+}
+
+.tile-vitals {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.25rem;
+  margin: 0.5rem 0 0;
+}
+
+.tile-vitals dt {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.tile-vitals dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.tile-vitals.dim dd {
+  color: var(--muted);
+}
+
+.alerts-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 1rem;
+}
+
+.alerts-panel ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.alert {
+  border-left: 4px solid var(--warning);
+  padding-left: 0.5rem;
+}
+
+.alert-critical {
+  border-left-color: var(--critical);
+}
+
+.alert-severity {
+  font-weight: 700;
+  color: var(--warning);
+}
+
+.alert-critical .alert-severity {
+  color: var(--critical);
+}
+
+.alert-age {
+  font-size: 0.8rem;
+  color: var(--muted);
 }

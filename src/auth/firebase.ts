@@ -24,7 +24,8 @@ export function firebaseAuthBackend(options: FirebaseOptions): AuthBackend {
       await signInWithEmailAndPassword(auth, email, password)
     },
     signOut: () => signOut(auth),
-    getToken: async () => (auth.currentUser ? auth.currentUser.getIdToken() : null),
+    getToken: async (forceRefresh) =>
+      auth.currentUser ? auth.currentUser.getIdToken(forceRefresh) : null,
   }
 }
 

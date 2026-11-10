@@ -12,8 +12,11 @@ export interface AuthBackend {
   onUserChanged(listener: (user: AuthUser | null) => void): () => void
   signIn(email: string, password: string): Promise<void>
   signOut(): Promise<void>
-  /** The signed-in user's ID token, refreshed if it's about to expire; null when signed out. */
-  getToken(): Promise<string | null>
+  /**
+   * The signed-in user's ID token, refreshed if it's about to expire, or
+   * always if `forceRefresh`; null when signed out.
+   */
+  getToken(forceRefresh?: boolean): Promise<string | null>
 }
 
 export interface AuthState {
