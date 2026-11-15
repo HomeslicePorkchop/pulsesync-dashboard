@@ -35,7 +35,7 @@ The dashboard runs on shared ward PCs, so sign-ins don't outlast their user:
 | `npm run format` / `format:check` | Prettier                                                           |
 | `npm run sync:api -- [ref]`       | Update the API spec from the backend (see below)                   |
 
-CI runs the format check, lint, type check, tests and build on every pull request, and fails if `src/api/schema.d.ts` doesn't match `api/openapi.yaml`.
+CI runs the format check, lint, type check, tests, build and `npm audit` on every pull request and push to `main`, and fails if `src/api/schema.d.ts` doesn't match `api/openapi.yaml`.
 
 ## Layout
 
@@ -82,3 +82,4 @@ It needs the GitHub CLI (`gh`) signed in with read access to the backend repo. C
 
 - **`overrides` in `package.json`: `@grpc/grpc-js` ≥ 1.13.6 under `@firebase/firestore`.** The `firebase` package depends on Firestore, which pins gRPC at `~1.9.0`, a version with two advisories (GHSA-m9gg-hp2v-232j and GHSA-f596-whhp-79r4; see #18). Neither was reachable here: the app imports only `firebase/app` and `firebase/auth`, Firestore's gRPC code is in its Node build alone, and both advisories concern gRPC servers. The override clears `npm audit` all the same. Remove it once `@firebase/firestore` depends on 1.13.6 or later itself. If the app ever uses Firestore, check it works with the overridden gRPC first.
 - **`npm audit` still reports moderate `minimatch` findings** (GHSA-g3hv-75wg-m249) through ESLint and typescript-eslint. They're development tooling only, fed patterns from this repo's own config. They clear once typescript-eslint allows `minimatch` 11 and ESLint is updated.
+- **CI fails on any high or critical `npm audit` finding** (`npm audit --audit-level=high`), but not on moderate or low ones like these. The audit checks the registry's advisories at run time, so a newly published advisory can fail CI on a pull request or on `main` even when nothing changed dependencies; fix it (an update, or an override like the one above) in its own pull request.
