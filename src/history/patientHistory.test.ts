@@ -13,10 +13,11 @@ function response(toMs: number) {
   return { from: iso(t0), to: iso(toMs), bucket_seconds: 5, points: [] }
 }
 
-function frame(patientId: string, sentMs: number, hr: number) {
+function frame(patientId: string, sentMs: number, hr: number, ingestedMs?: number) {
   return create(TelemetryFrameSchema, {
     patientId,
     sentAt: timestampFromMs(sentMs),
+    ingestedAt: ingestedMs === undefined ? undefined : timestampFromMs(ingestedMs),
     heartRateBpm: hr,
   })
 }
@@ -92,5 +93,15 @@ describe('PatientHistory', () => {
     h.addAlert(alert('new', Metric.SPO2, t0 + 60_000), t0 + 60_000)
     h.addAlert(alert('ahead', Metric.SPO2, t0 + 600_000), t0 + 60_000) // a device clock ahead
     expect(h.alerts('spo2', [t0 + 1, t0 + 120_000]).map((a) => a.id)).toEqual(['new'])
+  })
+
+  it('folds in buffered frames the server hadn’t received by each history’s end', () => {
+    const h = new PatientHistory('p1')
+    // Fast clock: sent after 60 s, received before it. Lagging: the reverse.
+    h.addFrame(frame('p1', t0 + 61_000, 80, t0 + 59_000), t0 + 59_000)
+    h.addFrame(frame('p1', t0 + 58_000, 90, t0 + 62_000), t0 + 62_000)
+    expect(h.seriesFor(response(t0 + 60_000)).columns('heart_rate', all)[1]).toEqual([90])
+    // Loaded again later (as after an outage): the server had both by then.
+    expect(h.seriesFor(response(t0 + 65_000)).columns('heart_rate', all)[1]).toEqual([])
   })
 })

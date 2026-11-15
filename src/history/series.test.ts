@@ -1,5 +1,5 @@
 import { create } from '@bufbuild/protobuf'
-import { timestampFromMs } from '@bufbuild/protobuf/wkt'
+import { TimestampSchema, timestampFromMs } from '@bufbuild/protobuf/wkt'
 import { TelemetryFrameSchema } from '@pulsesync/schemas/pulsesync/v1/telemetry_pb'
 import { HistorySeries, type Window } from './series'
 
@@ -96,6 +96,54 @@ describe('HistorySeries', () => {
     const s = series([point(55, 70)], 5, 60)
     s.addFrame(frame(58_000, { heartRateBpm: 200 }, 59_000))
     expect(s.columns('heart_rate', all)[1]).toEqual([70])
+  })
+
+  it('skips frames from a fast device clock that the server had by the history’s end', () => {
+    // Sent at 70 s by a clock running fast, received at 55 s: the reply has it.
+    const s = series([point(70, 90)], 5, 60)
+    s.addFrame(frame(71_000, { heartRateBpm: 200 }, 55_000))
+    expect(s.columns('heart_rate', all)[1]).toEqual([90])
+  })
+
+  it('adds frames the server received from the history’s end on, whenever sent', () => {
+    const s = series([point(70, 90)], 5, 60)
+    s.addFrame(frame(71_000, { heartRateBpm: 100 }, 60_000))
+    expect(s.columns('heart_rate', all)[1]).toEqual([95])
+  })
+
+  it('compares receipt times with the history’s end in whole microseconds, as the server does', () => {
+    // The reply ends 300.5 µs into its last second (Go writes nanoseconds).
+    const toS = from / 1000 + 60
+    const s = new HistorySeries({
+      from: iso(from),
+      to: iso(from + 60_000).replace('.000Z', '.000300500Z'),
+      bucket_seconds: 5,
+      points: [point(70, 90)],
+    })
+    const received = (nanos: number, hr: number) =>
+      create(TelemetryFrameSchema, {
+        patientId: 'p1',
+        sentAt: timestampFromMs(from + 71_000),
+        ingestedAt: create(TimestampSchema, { seconds: BigInt(toS), nanos }),
+        heartRateBpm: hr,
+      })
+    s.addFrame(received(299_999, 200)) // 299 µs: before the end, so in the reply
+    s.addFrame(received(100_000, 200)) // the same millisecond, rounded or not
+    expect(s.columns('heart_rate', all)[1]).toEqual([90])
+    s.addFrame(received(300_999, 100)) // 300 µs: the end itself, so not in the reply
+    expect(s.columns('heart_rate', all)[1]).toEqual([95])
+  })
+
+  it('reads the history’s end with or without a fraction or an offset', () => {
+    const at = (to: string) =>
+      new HistorySeries({ from: iso(from), to, bucket_seconds: 5, points: [] }).toMicros
+    const end = (from + 60_000) * 1000
+    expect(at('2026-11-13T12:01:00Z')).toBe(end)
+    expect(at('2026-11-13T12:01:00.5Z')).toBe(end + 500_000)
+    expect(at('2026-11-13T12:01:00.123456789Z')).toBe(end + 123_456)
+    expect(at('2026-11-13T13:01:00.000001+01:00')).toBe(end + 1)
+    // A form it doesn't read: at least the milliseconds.
+    expect(at('2026-11-13T12:01:00.123456+0000')).toBe(end + 123_000)
   })
 
   it('adds frames from a lagging device clock that reached the server after the history', () => {
