@@ -1,6 +1,6 @@
-import { render } from '@testing-library/react'
+import { act, render } from '@testing-library/react'
 import { StrictMode } from 'react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, type NavigateFunction } from 'react-router'
 import { expect, vi } from 'vitest'
 import { App } from '../App'
 import { ApiContext } from '../api/ApiContext'
@@ -9,6 +9,7 @@ import type { AuthBackend, AuthUser } from '../auth/AuthContext'
 import { AuthProvider } from '../auth/AuthProvider'
 import { writeLastActivity } from '../auth/idle'
 import { LiveContext } from '../live/LiveContext'
+import { CaptureNavigate } from './CaptureNavigate'
 import { fakeLive } from './fakeLive'
 
 export const nurse: AuthUser = { uid: 'uid-nurse', email: 'nurse@example.com' }
@@ -74,6 +75,20 @@ export function fakeFetch(routes: Record<string, Handler>) {
   })
 }
 
+/** The patient page's history requests, answered with no data. */
+export function emptyHistoryRoutes(patientId: string) {
+  return {
+    [`GET /v1/patients/${patientId}/telemetry`]: () =>
+      json({
+        from: new Date(Date.now() - 3_600_000).toISOString(),
+        to: new Date().toISOString(), // the server's now: the dashboard doesn't send `to`
+        bucket_seconds: 5,
+        points: [],
+      }),
+    [`GET /v1/patients/${patientId}/thresholds`]: () => json({ thresholds: [] }),
+  }
+}
+
 export const staffRoutes = {
   'GET /v1/me': () => json({ uid: nurse.uid, email: nurse.email, role: 'clinician' }),
 }
@@ -101,17 +116,27 @@ export function renderApp({
     getToken: auth.backend.getToken,
     fetch: fetch as unknown as typeof globalThis.fetch,
   })
+  // As in production, a plain router (no data router's error page); tests can
+  // also navigate where the app has no link.
+  const navigate: { current: NavigateFunction | null } = { current: null }
   const tree = (
     <AuthProvider backend={auth.backend}>
       <ApiContext.Provider value={api}>
         <LiveContext.Provider value={live.createFeed}>
           <MemoryRouter initialEntries={[path]}>
             <App />
+            <CaptureNavigate navigateRef={navigate} />
           </MemoryRouter>
         </LiveContext.Provider>
       </ApiContext.Provider>
     </AuthProvider>
   )
   const result = render(strict ? <StrictMode>{tree}</StrictMode> : tree)
-  return { ...result, auth, fetch, live }
+  return {
+    ...result,
+    auth,
+    fetch,
+    live,
+    navigate: (to: string) => act(() => navigate.current!(to)),
+  }
 }
