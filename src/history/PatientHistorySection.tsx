@@ -8,6 +8,7 @@ import { RetryButton } from '../components/RetryButton'
 import { ApiErrorMessage } from '../pages/ApiErrorMessage'
 import { PatientHistory } from './patientHistory'
 import { HistorySeries, vitalKeys, type Window } from './series'
+import { formatValue } from '../thresholds/rules'
 import { VitalChart } from './VitalChart'
 
 type Threshold = Schemas['Threshold']
@@ -36,7 +37,14 @@ const renderEveryMs = 1_000
  * up to date from the live feed, with the alert rules in force now and the
  * alerts received since the page opened.
  */
-export default function PatientHistorySection({ patientId }: { patientId: string }) {
+export default function PatientHistorySection({
+  patientId,
+  rulesVersion = 0,
+}: {
+  patientId: string
+  /** Changed when the patient's thresholds were edited on the page: loads them again. */
+  rulesVersion?: number
+}) {
   const [rangeId, setRangeId] = useState<RangeId>('1h')
   const range = ranges.find((r) => r.id === rangeId)!
   const history = useApi(`history:${patientId}:${rangeId}`, async (client, signal) => {
@@ -54,7 +62,7 @@ export default function PatientHistorySection({ patientId }: { patientId: string
     new HistorySeries(reply) // throws here, for useApi to show, if it's unusable
     return reply
   })
-  const thresholds = useApi(`thresholds:${patientId}`, (client, signal) =>
+  const thresholds = useApi(`thresholds:${patientId}:${rulesVersion}`, (client, signal) =>
     unwrap(
       client.GET('/v1/patients/{id}/thresholds', { params: { path: { id: patientId } }, signal }),
     ).then((r) => {
@@ -225,11 +233,12 @@ function describe(
 
 function describeRules(key: VitalKey, rules: Threshold[]): string {
   if (rules.length === 0) return ''
-  const { unit, digits } = vitals[key]
+  const { unit } = vitals[key]
   const parts = rules.map((t) => {
     const bounds = [
-      typeof t.min_value === 'number' && `below ${t.min_value.toFixed(digits)}`,
-      typeof t.max_value === 'number' && `above ${t.max_value.toFixed(digits)}`,
+      // As set, not rounded like readings: a bound of 92.5 % must not read as 93 %.
+      typeof t.min_value === 'number' && `below ${formatValue(t.min_value)}`,
+      typeof t.max_value === 'number' && `above ${formatValue(t.max_value)}`,
     ].filter(Boolean)
     const window = t.window_seconds > 0 ? ` (${t.window_seconds} s average)` : ''
     return `${t.severity} ${bounds.join(' or ')} ${unit}${window}`

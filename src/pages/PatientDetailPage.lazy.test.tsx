@@ -1,5 +1,5 @@
 import { screen } from '@testing-library/react'
-import { json, renderApp } from '../test/helpers'
+import { emptyHistoryRoutes, json, renderApp } from '../test/helpers'
 
 // As when the section's file can't be fetched, e.g. replaced by a deploy.
 vi.mock('../history/PatientHistorySection', () => {
@@ -11,6 +11,7 @@ it('keeps the patient page when the vitals section can’t be loaded', async () 
   renderApp({
     path: '/patients/p1',
     routes: {
+      ...emptyHistoryRoutes('p1'),
       'GET /v1/patients/p1': () =>
         json({ id: 'p1', display_name: 'Ada', ward: 'ICU', device_ids: ['d1'] }),
     },
