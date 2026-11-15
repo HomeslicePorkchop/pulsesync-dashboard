@@ -1,9 +1,11 @@
-import { NavLink, Outlet } from 'react-router'
+import { NavLink, Outlet, useLocation } from 'react-router'
 import { useStaff } from '../auth/AuthContext'
+import { RouteErrorBoundary } from '../components/RouteErrorBoundary'
 import { SignOutButton } from '../components/SignOutButton'
 
 export function AppLayout() {
   const staff = useStaff()
+  const location = useLocation()
 
   return (
     <div className="app">
@@ -23,7 +25,9 @@ export function AppLayout() {
         </div>
       </header>
       <main className="app-main">
-        <Outlet />
+        <RouteErrorBoundary resetKey={location.key}>
+          <Outlet />
+        </RouteErrorBoundary>
       </main>
     </div>
   )

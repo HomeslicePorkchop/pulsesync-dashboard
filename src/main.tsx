@@ -6,6 +6,7 @@ import { ApiContext } from './api/ApiContext'
 import { createApiClient } from './api/client'
 import { AuthProvider } from './auth/AuthProvider'
 import { firebaseAuthBackend } from './auth/firebase'
+import { AppErrorBoundary } from './components/AppErrorBoundary'
 import { loadConfig } from './config'
 import { LiveContext, type CreateFeed } from './live/LiveContext'
 import { LiveFeed, liveUrl } from './live/LiveFeed'
@@ -36,15 +37,17 @@ if (!result.ok) {
     new LiveFeed({ url, getToken: auth.getToken, ...callbacks })
   root.render(
     <StrictMode>
-      <AuthProvider backend={auth}>
-        <ApiContext.Provider value={api}>
-          <LiveContext.Provider value={createFeed}>
-            <BrowserRouter>
-              <App />
-            </BrowserRouter>
-          </LiveContext.Provider>
-        </ApiContext.Provider>
-      </AuthProvider>
+      <AppErrorBoundary>
+        <AuthProvider backend={auth}>
+          <ApiContext.Provider value={api}>
+            <LiveContext.Provider value={createFeed}>
+              <BrowserRouter>
+                <App />
+              </BrowserRouter>
+            </LiveContext.Provider>
+          </ApiContext.Provider>
+        </AuthProvider>
+      </AppErrorBoundary>
     </StrictMode>,
   )
 }

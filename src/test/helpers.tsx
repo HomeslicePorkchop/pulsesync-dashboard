@@ -8,6 +8,7 @@ import { createApiClient } from '../api/client'
 import type { AuthBackend, AuthUser } from '../auth/AuthContext'
 import { AuthProvider } from '../auth/AuthProvider'
 import { writeLastActivity } from '../auth/idle'
+import { AppErrorBoundary } from '../components/AppErrorBoundary'
 import { LiveContext } from '../live/LiveContext'
 import { CaptureNavigate } from './CaptureNavigate'
 import { fakeLive } from './fakeLive'
@@ -120,16 +121,18 @@ export function renderApp({
   // also navigate where the app has no link.
   const navigate: { current: NavigateFunction | null } = { current: null }
   const tree = (
-    <AuthProvider backend={auth.backend}>
-      <ApiContext.Provider value={api}>
-        <LiveContext.Provider value={live.createFeed}>
-          <MemoryRouter initialEntries={[path]}>
-            <App />
-            <CaptureNavigate navigateRef={navigate} />
-          </MemoryRouter>
-        </LiveContext.Provider>
-      </ApiContext.Provider>
-    </AuthProvider>
+    <AppErrorBoundary>
+      <AuthProvider backend={auth.backend}>
+        <ApiContext.Provider value={api}>
+          <LiveContext.Provider value={live.createFeed}>
+            <MemoryRouter initialEntries={[path]}>
+              <App />
+              <CaptureNavigate navigateRef={navigate} />
+            </MemoryRouter>
+          </LiveContext.Provider>
+        </ApiContext.Provider>
+      </AuthProvider>
+    </AppErrorBoundary>
   )
   const result = render(strict ? <StrictMode>{tree}</StrictMode> : tree)
   return {
