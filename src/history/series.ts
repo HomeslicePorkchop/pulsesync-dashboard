@@ -1,4 +1,4 @@
-import { timestampMs } from '@bufbuild/protobuf/wkt'
+import { timestampMs, type Timestamp } from '@bufbuild/protobuf/wkt'
 import type { TelemetryFrame } from '@pulsesync/schemas/pulsesync/v1/telemetry_pb'
 import type { Schemas } from '../api/client'
 import type { VitalKey } from '../live/wardState'
@@ -42,10 +42,13 @@ export type Window = [number, number]
 export class HistorySeries {
   readonly from: number
   /**
-   * The end of what the API returned, by the server's clock: it counted
-   * frames sent before it that it had received by then.
+   * The end of what the API returned, by the server's clock, in whole
+   * microseconds as the server compares times. For a history up to now (no
+   * `to` asked for, as the charts ask), it counted the frames it had received
+   * before then; for one with `to` given, those sent before it.
+   * addFrame assumes a history up to now.
    */
-  readonly to: number
+  readonly toMicros: number
   readonly bucketMs: number
   private readonly buckets = new Map<number, Bucket>()
 
@@ -56,13 +59,13 @@ export class HistorySeries {
     points: HistoryPoint[]
   }) {
     this.from = Date.parse(response.from)
-    this.to = Date.parse(response.to)
+    this.toMicros = isoMicros(response.to)
     this.bucketMs = response.bucket_seconds * 1000
     // The API's buckets are whole seconds, at least one. The message names
     // the fields, not their values, which could be patient data.
     const bad = [
       !Number.isFinite(this.from) && 'from',
-      !Number.isFinite(this.to) && 'to',
+      !Number.isFinite(this.toMicros) && 'to',
       !(Number.isFinite(this.bucketMs) && this.bucketMs >= 1000) && 'bucket_seconds',
       !Array.isArray(response.points) && 'points',
     ].filter(Boolean)
@@ -82,14 +85,17 @@ export class HistorySeries {
   }
 
   /**
-   * Folds a live frame into its bucket, unless the API's reply probably
-   * counted it: sent before `to` and received by the server by then, both by
-   * the server's clock, so a device clock that lags still has its late frames
-   * added. Probably, since the server counts frames it has stored, a moment
-   * after receiving them: one received just before `to` but not yet stored is
-   * in neither, and one sent before `to`, received after it but stored before
-   * the query ran is in both. Without a receipt time, frames sent before `to`
-   * count as counted.
+   * Folds a live frame into its bucket, unless the API's reply counted it. A
+   * history up to now (no `to` asked for) holds the frames the server had
+   * received before its `to`, by the server's clock, whenever the device's
+   * clock says they were sent (GET /v1/patients/{id}/telemetry without `to`,
+   * since pulsesync-backend PR #41). So a frame received before `to` is
+   * skipped, even if sent after it by a clock that runs fast, and one
+   * received from `to` on is added, even if sent before it by one that lags.
+   * Times are compared in whole microseconds, as the server does, so a frame
+   * received within a millisecond of `to` isn't counted twice or missed. A
+   * frame received just before `to` but not yet stored is in neither. Without
+   * a receipt time, frames sent before `to` count as counted.
    *
    * Frames sent ahead of the chart's end (a device clock that runs fast; the
    * server takes up to 5 minutes) wait in their buckets until their time.
@@ -97,8 +103,8 @@ export class HistorySeries {
   addFrame(frame: TelemetryFrame) {
     if (!frame.sentAt) return
     const sent = timestampMs(frame.sentAt)
-    const ingested = frame.ingestedAt ? timestampMs(frame.ingestedAt) : -Infinity
-    if (sent < this.to && ingested < this.to) return
+    const counted = timestampMicros(frame.ingestedAt ?? frame.sentAt) < this.toMicros
+    if (counted) return
     const readings: Partial<Record<VitalKey, number | undefined>> = {
       heart_rate: frame.heartRateBpm,
       spo2: frame.spo2Percent,
@@ -179,6 +185,31 @@ export class HistorySeries {
   private index(t: number) {
     return Math.floor((t - this.from) / this.bucketMs)
   }
+}
+
+/**
+ * A timestamp in whole microseconds since the epoch, truncated as the backend
+ * stores and compares times (pgx's binary encoding drops the nanoseconds; its
+ * text encoding would leave Postgres to round them): exact as a number until
+ * the year 2255.
+ */
+function timestampMicros(ts: Timestamp): number {
+  return Number(ts.seconds) * 1_000_000 + Math.floor(ts.nanos / 1000)
+}
+
+/**
+ * An RFC 3339 time in whole microseconds since the epoch, or NaN. Date.parse
+ * keeps only milliseconds, so the fraction's further digits are read here;
+ * in a form this doesn't read (an offset such as +0000), the milliseconds
+ * Date.parse found are used.
+ */
+function isoMicros(iso: string): number {
+  const ms = Date.parse(iso)
+  const second = Math.floor(ms / 1000) * 1000
+  const fraction = /:\d{2}\.(\d+)(?:Z|[+-]\d{2}:\d{2})$/i.exec(iso)?.[1]
+  const micros =
+    fraction === undefined ? (ms - second) * 1000 : Number(fraction.slice(0, 6).padEnd(6, '0'))
+  return second * 1000 + micros
 }
 
 function push(out: Columns, t: number, a: Aggregate | null) {
