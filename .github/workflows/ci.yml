@@ -54,3 +54,9 @@ jobs:
 
       - name: vite build
         run: npm run build
+
+      # Last, so a newly published advisory doesn't hide the results of the
+      # checks above. Fails on high or critical advisories only; the moderate
+      # findings left on purpose are listed in the README's "Dependency notes".
+      - name: npm audit
+        run: npm audit --audit-level=high
