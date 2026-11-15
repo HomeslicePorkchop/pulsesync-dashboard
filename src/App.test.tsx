@@ -233,3 +233,119 @@ describe('routes', () => {
     )
   })
 })
+
+describe('a page that fails to render', () => {
+  // `wards: null` isn't a valid reply; the overview throws on it while rendering.
+  const brokenWard = {
+    'GET /v1/wards': () => json({ wards: null }),
+    'GET /v1/patients': () => json({ patients: [] }),
+  }
+
+  it('shows a message in its place, logs the error, and keeps the header working', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { auth } = renderApp({ routes: brokenWard })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent("This page couldn't be shown.")
+    expect(screen.getByRole('heading', { name: 'Something went wrong' })).toBeInTheDocument()
+    expect(consoleError.mock.calls.flat()).toContainEqual(expect.any(TypeError))
+    expect(screen.getByRole('link', { name: 'Back to the ward overview' })).toHaveAttribute(
+      'href',
+      '/',
+    )
+    expect(screen.getByRole('button', { name: 'Try again' })).not.toHaveFocus()
+
+    await userEvent.click(
+      within(screen.getByRole('banner')).getByRole('button', { name: 'Sign out' }),
+    )
+    expect(auth.backend.signOut).toHaveBeenCalled()
+    expect(await screen.findByRole('heading', { name: 'Sign in to PulseSync' })).toBeInTheDocument()
+  })
+
+  it('renders the page afresh, loading its data again, on "Try again"', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    let replies = 0
+    renderApp({
+      routes: {
+        ...emptyWard,
+        'GET /v1/wards': () => json({ wards: replies++ === 0 ? null : [] }),
+      },
+    })
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('No patients are being monitored yet.')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Something went wrong' })).not.toBeInTheDocument()
+  })
+
+  it('clears when the user goes to another page', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    renderApp({ routes: brokenWard })
+
+    await screen.findByRole('heading', { name: 'Something went wrong' })
+    await userEvent.click(screen.getByRole('link', { name: 'Settings' }))
+    expect(await screen.findByRole('heading', { name: 'Settings' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Something went wrong' })).not.toBeInTheDocument()
+  })
+
+  it('tries again when the user follows a link to the same page', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    let replies = 0
+    renderApp({
+      routes: {
+        ...emptyWard,
+        'GET /v1/wards': () => json({ wards: replies++ === 0 ? null : [] }),
+      },
+    })
+
+    await userEvent.click(await screen.findByRole('link', { name: 'Back to the ward overview' }))
+    expect(await screen.findByText('No patients are being monitored yet.')).toBeInTheDocument()
+  })
+
+  it('puts focus back on "Try again" after a retry that fails again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    renderApp({ routes: brokenWard })
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    await screen.findByRole('heading', { name: 'Something went wrong' })
+    expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus()
+  })
+
+  it('puts focus back after a failed retry under StrictMode too, as in production', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    renderApp({ routes: brokenWard, strict: true })
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    await screen.findByRole('heading', { name: 'Something went wrong' })
+    expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus()
+  })
+
+  it('leaves focus alone again once the user has navigated', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    renderApp({ routes: brokenWard })
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    await screen.findByRole('heading', { name: 'Something went wrong' })
+    await userEvent.click(screen.getByRole('link', { name: 'Back to the ward overview' }))
+    await screen.findByRole('heading', { name: 'Something went wrong' })
+    expect(screen.getByRole('button', { name: 'Try again' })).not.toHaveFocus()
+  })
+})
+
+describe('an error outside the pages', () => {
+  it('shows the top-level message with a reload', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    // The header renders the role as text; an object can't be rendered.
+    renderApp({
+      routes: {
+        ...emptyWard,
+        'GET /v1/me': () => json({ uid: nurse.uid, email: nurse.email, role: { name: 'x' } }),
+      },
+    })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'PulseSync hit an unexpected error. Reload the page to carry on.',
+    )
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument()
+    expect(screen.queryByRole('banner')).not.toBeInTheDocument()
+    expect(consoleError).toHaveBeenCalled()
+  })
+})
