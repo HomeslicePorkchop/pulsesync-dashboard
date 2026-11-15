@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import type uPlot from 'uplot'
 import FakeUplot from '../test/fakeUplot'
 import { setDarkMode } from '../test/fakeMatchMedia'
-import { json, renderApp } from '../test/helpers'
+import { emptyThresholdRoutes, json, renderApp } from '../test/helpers'
 
 const patient = { id: 'p1', display_name: 'Ada', ward: 'ICU', device_ids: ['d1'] }
 const hrWarning = {
@@ -58,6 +58,7 @@ function routes(overrides = {}) {
     'GET /v1/patients/p1': () => json(patient),
     'GET /v1/patients/p1/telemetry': telemetry(),
     'GET /v1/patients/p1/thresholds': () => json({ thresholds: [hrWarning, hrCritical] }),
+    ...emptyThresholdRoutes('p1'),
     ...overrides,
   }
 }
@@ -72,6 +73,10 @@ function telemetryCalls(fetch: ReturnType<typeof renderApp>['fetch']) {
 function chart(index: number) {
   const live = FakeUplot.instances.filter((c) => !c.destroyed)
   return live[index]
+}
+
+async function vitalsSection() {
+  return screen.findByRole('region', { name: 'Vitals' })
 }
 
 function caption(title: string) {
@@ -183,6 +188,20 @@ describe('patient vitals history', () => {
     expect(await screen.findByRole('figure', { name: 'Heart rate' })).toBeInTheDocument()
   })
 
+  it('gives thresholds as set, not rounded like the readings', async () => {
+    renderApp({
+      path: '/patients/p1',
+      routes: routes({
+        'GET /v1/patients/p1/thresholds': () =>
+          json({
+            thresholds: [{ ...hrCritical, metric: 'spo2', min_value: 92.5, max_value: null }],
+          }),
+      }),
+    })
+    await screen.findByRole('figure', { name: 'SpO₂' })
+    expect(caption('SpO₂')).toHaveTextContent('Alerts now: critical below 92.5 %.')
+  })
+
   it('still shows the history when the thresholds can’t be loaded', async () => {
     renderApp({
       path: '/patients/p1',
@@ -190,7 +209,8 @@ describe('patient vitals history', () => {
         'GET /v1/patients/p1/thresholds': () => json({ error: 'internal', message: 'x' }, 500),
       }),
     })
-    expect(await screen.findByRole('alert')).toHaveTextContent(
+    // The thresholds section below says so too; this is the charts' own message.
+    expect(await within(await vitalsSection()).findByRole('alert')).toHaveTextContent(
       "Couldn't load the alert thresholds.",
     )
     expect(await screen.findByRole('figure', { name: 'Heart rate' })).toBeInTheDocument()
@@ -433,7 +453,8 @@ describe('patient vitals history', () => {
       path: '/patients/p1',
       routes: routes({ 'GET /v1/patients/p1/thresholds': () => json({ rules: [] }) }),
     })
-    expect(await screen.findByRole('alert')).toHaveTextContent(
+    // The thresholds section below says so too; this is the charts' own message.
+    expect(await within(await vitalsSection()).findByRole('alert')).toHaveTextContent(
       "Couldn't load the alert thresholds.",
     )
     // The cause, for whoever looks in devtools.
@@ -449,6 +470,7 @@ describe('patient vitals history', () => {
         'GET /v1/patients/p2': () => json({ ...patient, id: 'p2', display_name: 'Bo' }),
         'GET /v1/patients/p2/telemetry': telemetry(),
         'GET /v1/patients/p2/thresholds': () => json({ thresholds: [] }),
+        ...emptyThresholdRoutes('p2'),
       }),
     })
     await screen.findByRole('figure', { name: 'Heart rate' })

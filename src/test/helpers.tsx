@@ -76,9 +76,18 @@ export function fakeFetch(routes: Record<string, Handler>) {
   })
 }
 
-/** The patient page's history requests, answered with no data. */
+/** The threshold section's requests besides the rules: no defaults and no changes. */
+export function emptyThresholdRoutes(patientId: string) {
+  return {
+    'GET /v1/thresholds/defaults': () => json({ thresholds: [] }),
+    [`GET /v1/patients/${patientId}/thresholds/changes`]: () => json({ changes: [] }),
+  }
+}
+
+/** The patient page's history and threshold requests, answered with no data. */
 export function emptyHistoryRoutes(patientId: string) {
   return {
+    ...emptyThresholdRoutes(patientId),
     [`GET /v1/patients/${patientId}/telemetry`]: () =>
       json({
         from: new Date(Date.now() - 3_600_000).toISOString(),

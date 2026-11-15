@@ -1,8 +1,9 @@
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { ApiError, unwrap } from '../api/client'
 import { useApi } from '../api/useApi'
 import { LoadErrorBoundary } from '../components/LoadErrorBoundary'
+import { ThresholdsSection } from '../thresholds/ThresholdsSection'
 import { ApiErrorMessage } from './ApiErrorMessage'
 
 // Loaded with the page, not the app: the charting library is most of its size.
@@ -10,6 +11,8 @@ const PatientHistorySection = lazy(() => import('../history/PatientHistorySectio
 
 export function PatientDetailPage() {
   const id = useParams().id ?? ''
+  // Bumped when a threshold is changed, so the charts load the rules again.
+  const [rulesVersion, setRulesVersion] = useState(0)
   const patient = useApi(`patient:${id}`, (client, signal) =>
     unwrap(client.GET('/v1/patients/{id}', { params: { path: { id } }, signal })),
   )
@@ -47,9 +50,14 @@ export function PatientDetailPage() {
       {/* Keyed, so another patient starts with fresh live data. */}
       <LoadErrorBoundary what="the vitals">
         <Suspense fallback={<p className="status">Loading vitals…</p>}>
-          <PatientHistorySection key={p.id} patientId={p.id} />
+          <PatientHistorySection key={p.id} patientId={p.id} rulesVersion={rulesVersion} />
         </Suspense>
       </LoadErrorBoundary>
+      <ThresholdsSection
+        key={p.id}
+        patientId={p.id}
+        onChanged={() => setRulesVersion((n) => n + 1)}
+      />
     </section>
   )
 }
