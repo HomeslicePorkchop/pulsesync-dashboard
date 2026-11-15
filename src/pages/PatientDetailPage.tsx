@@ -1,7 +1,12 @@
+import { lazy, Suspense } from 'react'
 import { Link, useParams } from 'react-router'
 import { ApiError, unwrap } from '../api/client'
 import { useApi } from '../api/useApi'
+import { LoadErrorBoundary } from '../components/LoadErrorBoundary'
 import { ApiErrorMessage } from './ApiErrorMessage'
+
+// Loaded with the page, not the app: the charting library is most of its size.
+const PatientHistorySection = lazy(() => import('../history/PatientHistorySection'))
 
 export function PatientDetailPage() {
   const id = useParams().id ?? ''
@@ -39,6 +44,12 @@ export function PatientDetailPage() {
         <dt>Devices</dt>
         <dd>{p.device_ids.length > 0 ? p.device_ids.join(', ') : 'None'}</dd>
       </dl>
+      {/* Keyed, so another patient starts with fresh live data. */}
+      <LoadErrorBoundary what="the vitals">
+        <Suspense fallback={<p className="status">Loading vitals…</p>}>
+          <PatientHistorySection key={p.id} patientId={p.id} />
+        </Suspense>
+      </LoadErrorBoundary>
     </section>
   )
 }

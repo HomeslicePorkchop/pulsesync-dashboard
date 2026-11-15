@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { fakeAuth, json, nurse, renderApp } from './test/helpers'
+import { emptyHistoryRoutes, fakeAuth, json, nurse, renderApp } from './test/helpers'
 
 const emptyWard = {
   'GET /v1/wards': () => json({ wards: [] }),
@@ -192,6 +192,7 @@ describe('patient detail', () => {
     renderApp({
       path: '/patients/p1',
       routes: {
+        ...emptyHistoryRoutes('p1'),
         'GET /v1/patients/p1': () =>
           json({ id: 'p1', display_name: 'Ada', ward: 'ICU', device_ids: ['d1', 'd2'] }),
       },

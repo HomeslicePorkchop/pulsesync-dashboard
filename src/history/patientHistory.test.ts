@@ -1,0 +1,96 @@
+import { create } from '@bufbuild/protobuf'
+import { timestampFromMs } from '@bufbuild/protobuf/wkt'
+import { AlertSchema, Metric, Severity } from '@pulsesync/schemas/pulsesync/v1/alert_pb'
+import { TelemetryFrameSchema } from '@pulsesync/schemas/pulsesync/v1/telemetry_pb'
+import { PatientHistory } from './patientHistory'
+import type { Window } from './series'
+
+const t0 = Date.parse('2026-11-13T12:00:00Z')
+const all: Window = [-Infinity, Infinity]
+const iso = (ms: number) => new Date(ms).toISOString()
+
+function response(toMs: number) {
+  return { from: iso(t0), to: iso(toMs), bucket_seconds: 5, points: [] }
+}
+
+function frame(patientId: string, sentMs: number, hr: number) {
+  return create(TelemetryFrameSchema, {
+    patientId,
+    sentAt: timestampFromMs(sentMs),
+    heartRateBpm: hr,
+  })
+}
+
+function alert(id: string, metric: Metric, sentMs?: number) {
+  return create(AlertSchema, {
+    alertId: id,
+    patientId: 'p1',
+    metric,
+    severity: Severity.CRITICAL,
+    hops: sentMs === undefined ? undefined : { sentAt: timestampFromMs(sentMs) },
+  })
+}
+
+describe('PatientHistory', () => {
+  it('folds frames that arrived before the history loaded into it', () => {
+    const h = new PatientHistory('p1')
+    h.addFrame(frame('p1', t0 + 61_000, 80), t0 + 61_000)
+    const s = h.seriesFor(response(t0 + 60_000))
+    expect(s.columns('heart_rate', all)[1]).toEqual([80])
+    // And later ones as they come.
+    h.addFrame(frame('p1', t0 + 66_000, 90), t0 + 66_000)
+    expect(s.columns('heart_rate', all)[1]).toEqual([80, 90])
+  })
+
+  it('makes one series per response, so frames aren’t counted twice', () => {
+    const h = new PatientHistory('p1')
+    h.addFrame(frame('p1', t0 + 61_000, 80), t0 + 61_000)
+    const r = response(t0 + 60_000)
+    expect(h.seriesFor(r)).toBe(h.seriesFor(r))
+    expect(h.seriesFor(r).columns('heart_rate', all)[1]).toEqual([80])
+  })
+
+  it('folds buffered frames into a newly chosen range too', () => {
+    const h = new PatientHistory('p1')
+    h.seriesFor(response(t0 + 60_000))
+    h.addFrame(frame('p1', t0 + 61_000, 80), t0 + 61_000)
+    expect(h.seriesFor(response(t0 + 60_000)).columns('heart_rate', all)[1]).toEqual([80])
+  })
+
+  it('keeps only the last two minutes of frames to fold in', () => {
+    const h = new PatientHistory('p1')
+    h.addFrame(frame('p1', t0 + 61_000, 80), t0 + 61_000)
+    h.addFrame(frame('p1', t0 + 300_000, 90), t0 + 300_000)
+    expect(h.seriesFor(response(t0 + 60_000)).columns('heart_rate', all)[1]).toEqual([90])
+  })
+
+  it('ignores other patients’ frames and alerts', () => {
+    const h = new PatientHistory('p1')
+    h.addFrame(frame('p2', t0 + 61_000, 80), t0 + 61_000)
+    h.addAlert(create(AlertSchema, { ...alert('a1', Metric.SPO2), patientId: 'p2' }), t0)
+    expect(h.seriesFor(response(t0 + 60_000)).columns('heart_rate', all)[1]).toEqual([])
+    expect(h.alerts('spo2', all)).toEqual([])
+  })
+
+  it('marks alerts when their frame was sent, once each, by vital', () => {
+    const h = new PatientHistory('p1')
+    h.addAlert(alert('a1', Metric.SPO2, t0 + 5_000), t0 + 7_000)
+    h.addAlert(alert('a1', Metric.SPO2, t0 + 5_000), t0 + 8_000) // delivered twice
+    h.addAlert(alert('a2', Metric.HEART_RATE), t0 + 9_000) // no hop times: when received
+    expect(h.alerts('spo2', all)).toEqual([
+      { id: 'a1', at: t0 + 5_000, severity: 'critical', metric: 'spo2' },
+    ])
+    expect(h.alerts('heart_rate', all)).toEqual([
+      { id: 'a2', at: t0 + 9_000, severity: 'critical', metric: 'heart_rate' },
+    ])
+    expect(h.alerts('temperature', all)).toEqual([])
+  })
+
+  it('gives only the alerts in the window', () => {
+    const h = new PatientHistory('p1')
+    h.addAlert(alert('old', Metric.SPO2, t0), t0)
+    h.addAlert(alert('new', Metric.SPO2, t0 + 60_000), t0 + 60_000)
+    h.addAlert(alert('ahead', Metric.SPO2, t0 + 600_000), t0 + 60_000) // a device clock ahead
+    expect(h.alerts('spo2', [t0 + 1, t0 + 120_000]).map((a) => a.id)).toEqual(['new'])
+  })
+})

@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { readLastActivity } from '../auth/idle'
-import { fakeAuth, json, nurse, renderApp, staffRoutes } from '../test/helpers'
+import { emptyHistoryRoutes, fakeAuth, json, nurse, renderApp, staffRoutes } from '../test/helpers'
 
 /** A reply that fails the first `failures` times, then succeeds. */
 function flaky(failures: number, fail: () => Response, ok: () => Response) {
@@ -67,6 +67,7 @@ describe('trying again', () => {
     renderApp({
       path: '/patients/p1',
       routes: {
+        ...emptyHistoryRoutes('p1'),
         'GET /v1/patients/p1': flaky(1, busy, () =>
           json({ id: 'p1', display_name: 'Ada', ward: 'ICU', device_ids: [] }),
         ),
