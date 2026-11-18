@@ -21,6 +21,94 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/v1/me/fcm-tokens': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Register this phone's or browser's FCM token
+     * @description Records that the token belongs to the signed-in user, so their device
+     *     receives push alerts for the patients and wards they follow. Register
+     *     each time the app starts and whenever Firebase issues a new token: a
+     *     token not registered for 60 days stops receiving alerts. Registering a
+     *     token another user had moves it to this user (the app was signed in
+     *     to as someone else). A user keeps their 10 most recently registered
+     *     tokens; registering an 11th drops the oldest.
+     */
+    post: operations['registerFcmToken']
+    /**
+     * Unregister an FCM token, e.g. on sign-out
+     * @description Stops push alerts to the token. The reply is 204 whether or not the
+     *     token was the user's, and the token is deleted only if it was.
+     */
+    delete: operations['unregisterFcmToken']
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/v1/me/follows': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * The patients and wards the signed-in user follows
+     * @description The user's devices receive push alerts for these patients, and for
+     *     whoever is in these wards when the alert is raised.
+     */
+    get: operations['getFollows']
+    /**
+     * Replace the patients and wards the signed-in user follows
+     * @description Both lists are required; send [] for none. At most 500 patients and
+     *     20 wards; duplicates are ignored. Every patient must exist and every
+     *     ward must have a patient in it, or nothing changes and the reply is
+     *     400 `unknown_follows`, naming them.
+     */
+    put: operations['setFollows']
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/v1/me/alert-receipts': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Report when alerts reached the signed-in user's phone
+     * @description For Experiment 1's received_at hop (#52). The mobile app sends up to
+     *     100 receipts at a time. The first `received_at` per user and alert is
+     *     kept; repeats are ignored. A receipt whose `alert_id` can't be an
+     *     alert ID, or whose `received_at` is more than 7 days before or 5
+     *     minutes after the server's clock, is ignored, and the batch still
+     *     gets 204, so one bad receipt never rejects the batch. The app treats
+     *     400 and 422 as a permanent rejection of the whole batch, so 400 is
+     *     only for a malformed body. Each user can add at most 2,000 receipts
+     *     an hour; over that the batch gets 429 and should be sent again
+     *     after `Retry-After`.
+     */
+    post: operations['reportAlertReceipts']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/v1/wards': {
     parameters: {
       query?: never
@@ -30,6 +118,86 @@ export interface paths {
     }
     /** Wards with patients in them */
     get: operations['listWards']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/v1/wards/{ward}/thresholds': {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        /** @description A ward name, as `GET /v1/wards` lists them (URL-encoded); at most 128 bytes */
+        ward: components['parameters']['Ward']
+      }
+      cookie?: never
+    }
+    /**
+     * The alert rules in force on a ward
+     * @description What applies to a patient on the ward with no overrides: for each
+     *     metric, severity and window, the ward's default if it has one, else
+     *     the global default. `source` is `ward` or `default`. 404 if the ward
+     *     has no patients and no rules or recorded changes of its own.
+     */
+    get: operations['listWardThresholds']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/v1/wards/{ward}/thresholds/{metric}/{severity}': {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        /** @description A ward name, as `GET /v1/wards` lists them (URL-encoded); at most 128 bytes */
+        ward: components['parameters']['Ward']
+        metric: components['parameters']['Metric']
+        severity: components['parameters']['Severity']
+      }
+      cookie?: never
+    }
+    get?: never
+    /**
+     * Set a ward's default for a rule (clinicians only)
+     * @description Sets the ward's own bounds for the global default rule with this
+     *     metric and severity, keeping its window, for every patient on the
+     *     ward without their own override of it. The ward must have a patient
+     *     (404 otherwise). Both bounds are required (null for none), and must
+     *     be plausible for the metric, as for a patient override. The change is
+     *     audited, and the stream workers apply it within about a second.
+     */
+    put: operations['setWardThreshold']
+    post?: never
+    /**
+     * Remove a ward's default for a rule (clinicians only)
+     * @description The global default applies to the ward's patients again. The change is audited.
+     */
+    delete: operations['resetWardThreshold']
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/v1/wards/{ward}/thresholds/changes': {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        /** @description A ward name, as `GET /v1/wards` lists them (URL-encoded); at most 128 bytes */
+        ward: components['parameters']['Ward']
+      }
+      cookie?: never
+    }
+    /** Who changed a ward's defaults, and when */
+    get: operations['listWardThresholdChanges']
     put?: never
     post?: never
     delete?: never
@@ -119,9 +287,12 @@ export interface paths {
     }
     /**
      * The alert rules in force for a patient
-     * @description Each default rule, unless the patient has an override with the same
-     *     metric, severity and window, which replaces it entirely (both
-     *     bounds). `source` says which.
+     * @description For each metric, severity and window: the patient's override if they
+     *     have one, else their ward's default if it has one, else the global
+     *     default. Each replaces the one below entirely (both bounds). `source`
+     *     says which: `override`, `ward` or `default`. A patient who moves ward
+     *     gets the new ward's defaults; the stream workers apply the move
+     *     within about a second.
      */
     get: operations['listPatientThresholds']
     put?: never
@@ -147,8 +318,10 @@ export interface paths {
     /**
      * Override a default rule for a patient (clinicians only)
      * @description Sets the patient's own bounds for the default rule with this metric
-     *     and severity, keeping its window. Both bounds must be given (null for
-     *     none), since the override replaces the default's bounds entirely.
+     *     and severity, keeping its window. It replaces their ward's default
+     *     for the rule, if it has one, as well as the global default. Both
+     *     bounds must be given (null for none), since the override replaces the
+     *     default's bounds entirely.
      *     Bounds are exclusive and must be plausible for the metric (heart rate
      *     0–300 bpm, SpO2 0–100 %, temperature 25–45 °C). The change is
      *     audited, and the stream workers apply it within about a second.
@@ -157,7 +330,8 @@ export interface paths {
     post?: never
     /**
      * Remove a patient's override (clinicians only)
-     * @description The default applies again. The change is audited.
+     * @description Their ward's default for the rule applies again if it has one,
+     *     otherwise the global default. The change is audited.
      */
     delete: operations['resetPatientThreshold']
     options?: never
@@ -174,7 +348,11 @@ export interface paths {
       }
       cookie?: never
     }
-    /** Who changed a patient's thresholds, and when */
+    /**
+     * Who changed a patient's thresholds, and when
+     * @description Changes to the patient's own overrides. Changes to their ward's
+     *     defaults are in `GET /v1/wards/{ward}/thresholds/changes`.
+     */
     get: operations['listThresholdChanges']
     put?: never
     post?: never
@@ -252,7 +430,7 @@ export type webhooks = Record<string, never>
 export interface components {
   schemas: {
     Error: {
-      /** @description A stable code, e.g. unauthenticated, forbidden, not_found, invalid_threshold, invalid_range, internal, unavailable, busy */
+      /** @description A stable code, e.g. unauthenticated, forbidden, not_found, invalid_threshold, invalid_range, invalid_token_registration, invalid_follows, unknown_follows, invalid_receipts, internal, unavailable, busy */
       error: string
       /** @description For people; may change */
       message: string
@@ -287,8 +465,11 @@ export interface components {
       max_value: number | null
       /** @description 0 for an instant rule; otherwise the rule checks the average over this window */
       window_seconds: number
-      /** @enum {string} */
-      source?: 'default' | 'override'
+      /**
+       * @description Whose rule this is (a ward's default replaces the global one; a patient's override replaces either)
+       * @enum {string}
+       */
+      source?: 'default' | 'ward' | 'override'
       /** Format: date-time */
       updated_at: string
     }
@@ -315,6 +496,17 @@ export interface components {
       /** Format: date-time */
       changed_at: string
     }
+    /** @description An FCM registration token, from the Firebase Messaging SDK */
+    FcmToken: string
+    Follows: {
+      patient_ids: components['schemas']['FollowID'][]
+      wards: components['schemas']['FollowID'][]
+    }
+    /**
+     * @description At most 128 bytes of UTF-8 (so 128 characters only if they're all
+     *     ASCII), with no control or formatting characters
+     */
+    FollowID: string
     Aggregate: {
       avg: number
       min: number
@@ -373,6 +565,21 @@ export interface components {
         }
       }
     }
+    /**
+     * @description From Kong, not the API: the body is over 96 KiB. The body is Kong's,
+     *     so it has `message` but no `error`.
+     */
+    TooLarge: {
+      headers: {
+        [name: string]: unknown
+      }
+      content: {
+        'application/json': {
+          /** @example Request size limit exceeded */
+          message: string
+        }
+      }
+    }
     /** @description The user isn't on staff, or isn't a clinician */
     Forbidden: {
       headers: {
@@ -382,7 +589,7 @@ export interface components {
         'application/json': components['schemas']['Error']
       }
     }
-    /** @description No such patient (or override, for DELETE) */
+    /** @description No such patient or ward (or rule of its own, for DELETE) */
     NotFound: {
       headers: {
         [name: string]: unknown
@@ -417,6 +624,8 @@ export interface components {
   }
   parameters: {
     PatientID: string
+    /** @description A ward name, as `GET /v1/wards` lists them (URL-encoded); at most 128 bytes */
+    Ward: string
     Metric: components['schemas']['Metric']
     Severity: components['schemas']['Severity']
   }
@@ -457,6 +666,209 @@ export interface operations {
       503: components['responses']['Unavailable']
     }
   }
+  registerFcmToken: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': {
+          token: components['schemas']['FcmToken']
+          /** @enum {string} */
+          platform: 'android' | 'ios' | 'web'
+        }
+      }
+    }
+    responses: {
+      /** @description Registered */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      400: components['responses']['BadRequest']
+      401: components['responses']['Unauthenticated']
+      403: components['responses']['Forbidden']
+      413: components['responses']['TooLarge']
+      429: components['responses']['TooManyRequests']
+      500: components['responses']['Internal']
+      503: components['responses']['Unavailable']
+    }
+  }
+  unregisterFcmToken: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': {
+          token: components['schemas']['FcmToken']
+        }
+      }
+    }
+    responses: {
+      /** @description The token */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      400: components['responses']['BadRequest']
+      401: components['responses']['Unauthenticated']
+      403: components['responses']['Forbidden']
+      413: components['responses']['TooLarge']
+      429: components['responses']['TooManyRequests']
+      500: components['responses']['Internal']
+      503: components['responses']['Unavailable']
+    }
+  }
+  getFollows: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The follows, sorted */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Follows']
+        }
+      }
+      401: components['responses']['Unauthenticated']
+      403: components['responses']['Forbidden']
+      429: components['responses']['TooManyRequests']
+      500: components['responses']['Internal']
+      503: components['responses']['Unavailable']
+    }
+  }
+  setFollows: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        /**
+         * @example {
+         *       "patient_ids": [
+         *         "sim-pat-00001"
+         *       ],
+         *       "wards": [
+         *         "sim-ward-02"
+         *       ]
+         *     }
+         */
+        'application/json': components['schemas']['Follows']
+      }
+    }
+    responses: {
+      /** @description The follows now stored, sorted */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Follows']
+        }
+      }
+      400: components['responses']['BadRequest']
+      401: components['responses']['Unauthenticated']
+      403: components['responses']['Forbidden']
+      413: components['responses']['TooLarge']
+      429: components['responses']['TooManyRequests']
+      500: components['responses']['Internal']
+      503: components['responses']['Unavailable']
+    }
+  }
+  reportAlertReceipts: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        /**
+         * @example {
+         *       "receipts": [
+         *         {
+         *           "alert_id": "0123456789abcdef0123456789abcdef",
+         *           "received_at": "2026-11-16T09:30:00.250Z",
+         *           "delivery": "foreground"
+         *         }
+         *       ]
+         *     }
+         */
+        'application/json': {
+          receipts: {
+            /** @description The alert's ID, from the push */
+            alert_id: string
+            /**
+             * Format: date-time
+             * @description When the push reached the app, by the phone's clock
+             */
+            received_at: string
+            /**
+             * @description The running app (foreground) or FCM's background handler (background)
+             * @enum {string}
+             */
+            delivery: 'foreground' | 'background'
+          }[]
+        }
+      }
+    }
+    responses: {
+      /** @description The receipts are recorded (repeats, non-alert IDs and implausible times ignored) */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      400: components['responses']['BadRequest']
+      401: components['responses']['Unauthenticated']
+      403: components['responses']['Forbidden']
+      413: components['responses']['TooLarge']
+      /**
+       * @description Either the user's hourly cap (from the API: `too_many_receipts`,
+       *     with `Retry-After: 60`, in the Error schema) or Kong's per-IP
+       *     limit (Kong's body, with `message` but no `error`). Send the batch
+       *     again after `Retry-After`.
+       */
+      429: {
+        headers: {
+          'Retry-After'?: number
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': {
+            /** @example too_many_receipts */
+            error?: string
+            message: string
+          }
+        }
+      }
+      500: components['responses']['Internal']
+      503: components['responses']['Unavailable']
+    }
+  }
   listWards: {
     parameters: {
       query?: never
@@ -479,6 +891,165 @@ export interface operations {
       }
       401: components['responses']['Unauthenticated']
       403: components['responses']['Forbidden']
+      429: components['responses']['TooManyRequests']
+      500: components['responses']['Internal']
+      503: components['responses']['Unavailable']
+    }
+  }
+  listWardThresholds: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        /** @description A ward name, as `GET /v1/wards` lists them (URL-encoded); at most 128 bytes */
+        ward: components['parameters']['Ward']
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The ward's effective rules */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Thresholds']
+        }
+      }
+      401: components['responses']['Unauthenticated']
+      403: components['responses']['Forbidden']
+      404: components['responses']['NotFound']
+      429: components['responses']['TooManyRequests']
+      500: components['responses']['Internal']
+      503: components['responses']['Unavailable']
+    }
+  }
+  setWardThreshold: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        /** @description A ward name, as `GET /v1/wards` lists them (URL-encoded); at most 128 bytes */
+        ward: components['parameters']['Ward']
+        metric: components['parameters']['Metric']
+        severity: components['parameters']['Severity']
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        /**
+         * @example {
+         *       "min_value": 92,
+         *       "max_value": null
+         *     }
+         */
+        'application/json': {
+          /** @description Alert below this */
+          min_value: number | null
+          /** @description Alert above this */
+          max_value: number | null
+        }
+      }
+    }
+    responses: {
+      /** @description The ward's rule, now in force for its patients without an override */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Threshold']
+        }
+      }
+      400: components['responses']['BadRequest']
+      401: components['responses']['Unauthenticated']
+      403: components['responses']['Forbidden']
+      404: components['responses']['NotFound']
+      /** @description There isn't exactly one global default rule for this metric and severity */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Error']
+        }
+      }
+      429: components['responses']['TooManyRequests']
+      500: components['responses']['Internal']
+      503: components['responses']['Unavailable']
+    }
+  }
+  resetWardThreshold: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        /** @description A ward name, as `GET /v1/wards` lists them (URL-encoded); at most 128 bytes */
+        ward: components['parameters']['Ward']
+        metric: components['parameters']['Metric']
+        severity: components['parameters']['Severity']
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The global default rule, now in force on the ward */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Threshold']
+        }
+      }
+      401: components['responses']['Unauthenticated']
+      403: components['responses']['Forbidden']
+      404: components['responses']['NotFound']
+      /** @description There isn't exactly one global default rule for this metric and severity */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Error']
+        }
+      }
+      429: components['responses']['TooManyRequests']
+      500: components['responses']['Internal']
+      503: components['responses']['Unavailable']
+    }
+  }
+  listWardThresholdChanges: {
+    parameters: {
+      query?: {
+        limit?: number
+      }
+      header?: never
+      path: {
+        /** @description A ward name, as `GET /v1/wards` lists them (URL-encoded); at most 128 bytes */
+        ward: components['parameters']['Ward']
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Changes, newest first */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': {
+            changes: components['schemas']['ThresholdChange'][]
+          }
+        }
+      }
+      400: components['responses']['BadRequest']
+      401: components['responses']['Unauthenticated']
+      403: components['responses']['Forbidden']
+      404: components['responses']['NotFound']
       429: components['responses']['TooManyRequests']
       500: components['responses']['Internal']
       503: components['responses']['Unavailable']
@@ -693,7 +1264,7 @@ export interface operations {
     }
     requestBody?: never
     responses: {
-      /** @description The default rule, now in force */
+      /** @description The rule now in force, the ward's (`source` ward) or the global default */
       200: {
         headers: {
           [name: string]: unknown

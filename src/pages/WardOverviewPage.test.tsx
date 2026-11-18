@@ -86,6 +86,14 @@ describe('live ward overview', () => {
     expect(auth.backend.getToken).toHaveBeenCalled()
   })
 
+  it('links each ward to its page, but not the patients with no ward', async () => {
+    await live()
+    const icu = screen.getByRole('article', { name: 'ICU' })
+    expect(within(icu).getByRole('link', { name: 'ICU' })).toHaveAttribute('href', '/wards/ICU')
+    const noWard = screen.getByRole('article', { name: 'No ward' })
+    expect(within(within(noWard).getByRole('heading')).queryByRole('link')).not.toBeInTheDocument()
+  })
+
   it('shows live vitals on each patient’s tile', async () => {
     const { socket } = await live()
     expect(tile('Ada')).toHaveTextContent('Waiting for data')

@@ -5,6 +5,7 @@ import { useApi } from '../api/useApi'
 import { LoadErrorBoundary } from '../components/LoadErrorBoundary'
 import { ThresholdsSection } from '../thresholds/ThresholdsSection'
 import { ApiErrorMessage } from './ApiErrorMessage'
+import { wardPath } from './wardPath'
 
 // Loaded with the page, not the app: the charting library is most of its size.
 const PatientHistorySection = lazy(() => import('../history/PatientHistorySection'))
@@ -43,7 +44,7 @@ export function PatientDetailPage() {
         <dt>Patient ID</dt>
         <dd>{p.id}</dd>
         <dt>Ward</dt>
-        <dd>{p.ward ?? 'None'}</dd>
+        <dd>{p.ward ? <Link to={wardPath(p.ward)}>{p.ward}</Link> : 'None'}</dd>
         <dt>Devices</dt>
         <dd>{p.device_ids.length > 0 ? p.device_ids.join(', ') : 'None'}</dd>
       </dl>
@@ -55,7 +56,7 @@ export function PatientDetailPage() {
       </LoadErrorBoundary>
       <ThresholdsSection
         key={p.id}
-        patientId={p.id}
+        scope={{ kind: 'patient', id: p.id, ward: p.ward || null }}
         onChanged={() => setRulesVersion((n) => n + 1)}
       />
     </section>

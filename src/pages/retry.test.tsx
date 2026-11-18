@@ -67,7 +67,7 @@ describe('trying again', () => {
     renderApp({
       path: '/patients/p1',
       routes: {
-        ...emptyHistoryRoutes('p1'),
+        ...emptyHistoryRoutes('p1', 'ICU'),
         'GET /v1/patients/p1': flaky(1, busy, () =>
           json({ id: 'p1', display_name: 'Ada', ward: 'ICU', device_ids: [] }),
         ),

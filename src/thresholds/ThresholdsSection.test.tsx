@@ -44,12 +44,15 @@ const change = {
 
 function routes(overrides = {}) {
   return {
-    ...emptyHistoryRoutes('p1'),
+    ...emptyHistoryRoutes('p1', 'ICU'),
     'GET /v1/patients/p1': () => json(patient),
     // Out of display order, as the API needn't sort them.
     'GET /v1/patients/p1/thresholds': () =>
       json({ thresholds: [spo2CriticalDefault, hrWarningDefault, hrCriticalOverride] }),
     'GET /v1/thresholds/defaults': () =>
+      json({ thresholds: [hrCriticalDefault, hrWarningDefault, spo2CriticalDefault] }),
+    // The patient's ward has no defaults of its own.
+    'GET /v1/wards/ICU/thresholds': () =>
       json({ thresholds: [hrCriticalDefault, hrWarningDefault, spo2CriticalDefault] }),
     'GET /v1/patients/p1/thresholds/changes': () => json({ changes: [change] }),
     ...overrides,
@@ -666,6 +669,7 @@ describe('alert thresholds', () => {
           'GET /v1/patients/p1/thresholds': () =>
             json({ thresholds: [hrCritical60, hrCriticalOverride] }),
           'GET /v1/thresholds/defaults': () => json({ thresholds: [hrCritical60] }),
+          'GET /v1/wards/ICU/thresholds': () => json({ thresholds: [hrCritical60] }),
         }),
       })
       const orphan = await rule('Heart rate critical, instant')
@@ -696,7 +700,7 @@ describe('alert thresholds', () => {
       ).not.toBeInTheDocument()
     })
 
-    it('offers no change until the defaults load, so a reset can say what it restores', async () => {
+    it('offers no change until the defaults load', async () => {
       vi.spyOn(console, 'error').mockImplementation(() => {})
       renderApp({
         path: '/patients/p1',
@@ -709,5 +713,415 @@ describe('alert thresholds', () => {
       expect(hr).toHaveTextContent('It can be changed once the default rules have loaded.')
       expect(within(hr).queryByRole('button')).not.toBeInTheDocument()
     })
+  })
+
+  describe("a ward's defaults", () => {
+    const hrCriticalWard = { ...hrCriticalDefault, min_value: 35, source: 'ward' }
+
+    it("says which rules are the ward's, and that an override replaces the ward's", async () => {
+      renderApp({
+        path: '/patients/p1',
+        routes: routes({
+          'GET /v1/patients/p1/thresholds': () =>
+            json({
+              thresholds: [
+                spo2CriticalDefault,
+                { ...hrWarningDefault, source: 'ward' },
+                hrCriticalOverride,
+              ],
+            }),
+          'GET /v1/wards/ICU/thresholds': () =>
+            json({ thresholds: [hrCriticalWard, hrWarningDefault, spo2CriticalDefault] }),
+        }),
+      })
+      expect(await rule('Heart rate warning')).toHaveTextContent("The ward's default.")
+      expect(await rule('Heart rate critical')).toHaveTextContent(
+        "This patient's own setting. The ward's default alerts below 35 or above 150 bpm.",
+      )
+      expect(await rule('SpO₂ critical')).toHaveTextContent('The default.')
+    })
+
+    it("resets an override to the ward's default", async () => {
+      let hrNow = hrCriticalOverride
+      renderApp({
+        path: '/patients/p1',
+        routes: routes({
+          'GET /v1/patients/p1/thresholds': () =>
+            json({ thresholds: [spo2CriticalDefault, hrWarningDefault, hrNow] }),
+          'GET /v1/wards/ICU/thresholds': () =>
+            json({ thresholds: [hrCriticalWard, hrWarningDefault, spo2CriticalDefault] }),
+          'DELETE /v1/patients/p1/thresholds/heart_rate/critical': () => {
+            hrNow = hrCriticalWard
+            return json(hrNow)
+          },
+        }),
+      })
+      const hr = await rule('Heart rate critical')
+      await userEvent.click(
+        within(hr).getByRole('button', { name: "Reset Heart rate critical to the ward's default" }),
+      )
+      expect(within(hr).getByText(/^Reset Heart rate critical/)).toHaveTextContent(
+        "Reset Heart rate critical to the ward's default, alerting below 35 or above 150 bpm?",
+      )
+      await userEvent.click(within(hr).getByRole('button', { name: 'Reset' }))
+      expect(await within(await section()).findByRole('status')).toHaveTextContent(
+        "Reset: Heart rate critical is back to the ward's default, alerting below 35 or above 150 bpm.",
+      )
+      expect(hr).toHaveTextContent("Alerts below 35 or above 150 bpm (instant).The ward's default.")
+    })
+
+    it("offers no reset until the ward's rules load, then says what it restores", async () => {
+      let wardUp = false
+      renderApp({
+        path: '/patients/p1',
+        routes: routes({
+          'GET /v1/wards/ICU/thresholds': () =>
+            wardUp
+              ? json({ thresholds: [hrCriticalWard, hrWarningDefault, spo2CriticalDefault] })
+              : json({ error: 'unavailable', message: 'x' }, 503),
+        }),
+      })
+      const hr = await rule('Heart rate critical')
+      await within(await section()).findByText(/Couldn't load the ward's default rules/)
+      expect(hr).toHaveTextContent("This patient's own setting.")
+      expect(
+        within(hr).getByRole('button', { name: 'Edit Heart rate critical' }),
+      ).toBeInTheDocument()
+      expect(within(hr).queryByRole('button', { name: /^Reset/ })).not.toBeInTheDocument()
+
+      wardUp = true
+      await userEvent.click(within(await section()).getByRole('button', { name: /Try again/ }))
+      expect(
+        await within(hr).findByRole('button', {
+          name: "Reset Heart rate critical to the ward's default",
+        }),
+      ).toHaveTextContent("Reset to ward's default")
+      expect(hr).toHaveTextContent("The ward's default alerts below 35 or above 150 bpm.")
+    })
+
+    it("keeps saying what a reset restores while the ward's rules load again", async () => {
+      let wardUp = true
+      renderApp({
+        path: '/patients/p1',
+        routes: routes({
+          'GET /v1/wards/ICU/thresholds': () =>
+            wardUp
+              ? json({ thresholds: [hrCriticalWard, hrWarningDefault, spo2CriticalDefault] })
+              : json({ error: 'unavailable', message: 'x' }, 503),
+          'PUT /v1/patients/p1/thresholds/heart_rate/warning': () =>
+            json({ error: 'x', message: 'x' }, 504),
+        }),
+      })
+      const hr = await rule('Heart rate critical')
+      await userEvent.click(
+        await within(hr).findByRole('button', {
+          name: "Reset Heart rate critical to the ward's default",
+        }),
+      )
+      const question =
+        "Reset Heart rate critical to the ward's default, alerting below 35 or above 150 bpm?"
+      expect(within(hr).getByText(/^Reset Heart rate critical/)).toHaveTextContent(question)
+
+      // Another rule's save may or may not have happened, so everything loads
+      // again; the ward's rules fail to.
+      wardUp = false
+      const warning = await rule('Heart rate warning')
+      await userEvent.click(
+        within(warning).getByRole('button', { name: 'Edit Heart rate warning' }),
+      )
+      const above = within(warning).getByLabelText('Alert above (bpm)')
+      await userEvent.clear(above)
+      await userEvent.type(above, '125')
+      await userEvent.click(within(warning).getByRole('button', { name: 'Review change' }))
+      await userEvent.click(within(warning).getByRole('button', { name: 'Save change' }))
+      await within(await section()).findByText(/Couldn't load the ward's default rules/)
+      expect(within(hr).getByText(/^Reset Heart rate critical/)).toHaveTextContent(question)
+    })
+
+    it("loads the ward's rules again after a save that may not have happened", async () => {
+      const { fetch } = renderApp({
+        path: '/patients/p1',
+        routes: routes({
+          'DELETE /v1/patients/p1/thresholds/heart_rate/critical': () =>
+            json({ error: 'x', message: 'x' }, 504),
+        }),
+      })
+      const hr = await rule('Heart rate critical')
+      await userEvent.click(
+        within(hr).getByRole('button', { name: 'Reset Heart rate critical to the default' }),
+      )
+      await userEvent.click(within(hr).getByRole('button', { name: 'Reset' }))
+      await within(hr).findByRole('alert')
+      await waitFor(() => expect(calls(fetch, 'GET', '/v1/wards/ICU/thresholds')).toHaveLength(2))
+    })
+
+    it('uses the global defaults for a patient on no ward', async () => {
+      const { fetch } = renderApp({
+        path: '/patients/p1',
+        routes: routes({ 'GET /v1/patients/p1': () => json({ ...patient, ward: null }) }),
+      })
+      expect(await rule('Heart rate critical')).toHaveTextContent(
+        "This patient's own setting. The default alerts below 40 or above 150 bpm.",
+      )
+      expect(fetch.mock.calls.some(([r]) => new URL(r.url).pathname.startsWith('/v1/wards'))).toBe(
+        false,
+      )
+    })
+
+    it("links to the patient's ward", async () => {
+      renderApp({ path: '/patients/p1', routes: routes() })
+      expect(await screen.findByRole('link', { name: 'ICU' })).toHaveAttribute('href', '/wards/ICU')
+    })
+  })
+})
+
+describe('ward alert thresholds', () => {
+  const ward = 'Ward A'
+  const wardPath = '/v1/wards/Ward%20A/thresholds'
+  const hrCriticalWard = { ...hrCriticalDefault, min_value: 35, source: 'ward' }
+  const wardChange = { ...change, new_min: 35, old_min: 40 }
+
+  function wardRoutes(overrides = {}) {
+    return {
+      [`GET ${wardPath}`]: () =>
+        json({ thresholds: [spo2CriticalDefault, hrWarningDefault, hrCriticalWard] }),
+      'GET /v1/thresholds/defaults': () =>
+        json({ thresholds: [hrCriticalDefault, hrWarningDefault, spo2CriticalDefault] }),
+      [`GET ${wardPath}/changes`]: () => json({ changes: [wardChange] }),
+      ...overrides,
+    }
+  }
+  const path = `/wards/${encodeURIComponent(ward)}`
+
+  it("lists the ward's rules, what its own replace, and its changes", async () => {
+    renderApp({ path, routes: wardRoutes() })
+    expect(await screen.findByRole('heading', { level: 1, name: ward })).toBeInTheDocument()
+    expect(await rule('Heart rate critical')).toHaveTextContent(
+      "Alerts below 35 or above 150 bpm (instant).This ward's own setting. The default alerts below 40 or above 150 bpm.",
+    )
+    expect(await rule('Heart rate warning')).toHaveTextContent('The default.')
+    expect(await within(await section()).findByText(/dr@example\.com/)).toHaveTextContent(
+      'set Heart rate critical to alert below 35 or above 150 bpm, from below 40 or above 150 bpm.',
+    )
+  })
+
+  it("sets a ward's default after confirming", async () => {
+    let saved: unknown
+    let hrNow = hrCriticalWard
+    const { fetch } = renderApp({
+      path,
+      routes: wardRoutes({
+        [`GET ${wardPath}`]: () =>
+          json({ thresholds: [spo2CriticalDefault, hrWarningDefault, hrNow] }),
+        [`PUT ${wardPath}/heart_rate/critical`]: async (request: Request) => {
+          saved = await request.json()
+          hrNow = { ...hrCriticalWard, min_value: 30 }
+          return json(hrNow)
+        },
+      }),
+    })
+    const hr = await rule('Heart rate critical')
+    await userEvent.click(within(hr).getByRole('button', { name: 'Edit Heart rate critical' }))
+    const below = within(hr).getByLabelText('Alert below (bpm)')
+    await userEvent.clear(below)
+    await userEvent.type(below, '30')
+    await userEvent.click(within(hr).getByRole('button', { name: 'Review change' }))
+    await userEvent.click(within(hr).getByRole('button', { name: 'Save change' }))
+
+    expect(await within(await section()).findByRole('status')).toHaveTextContent(
+      'Saved: Heart rate critical now alerts below 30 or above 150 bpm.',
+    )
+    expect(saved).toEqual({ min_value: 30, max_value: 150 })
+    expect(hr).toHaveTextContent('Alerts below 30 or above 150 bpm (instant).')
+    await waitFor(() => expect(calls(fetch, 'GET', `${wardPath}/changes`)).toHaveLength(2))
+  })
+
+  it("resets a ward's default to the global one", async () => {
+    let hrNow = hrCriticalWard
+    const { fetch } = renderApp({
+      path,
+      routes: wardRoutes({
+        [`GET ${wardPath}`]: () =>
+          json({ thresholds: [spo2CriticalDefault, hrWarningDefault, hrNow] }),
+        [`DELETE ${wardPath}/heart_rate/critical`]: () => {
+          hrNow = hrCriticalDefault
+          return json(hrNow)
+        },
+      }),
+    })
+    const hr = await rule('Heart rate critical')
+    expect(
+      within(await rule('Heart rate warning')).queryByRole('button', { name: /^Reset/ }),
+    ).not.toBeInTheDocument()
+    await userEvent.click(
+      within(hr).getByRole('button', { name: 'Reset Heart rate critical to the default' }),
+    )
+    expect(within(hr).getByText(/^Reset Heart rate critical/)).toHaveTextContent(
+      'Reset Heart rate critical to the default, alerting below 40 or above 150 bpm?',
+    )
+    await userEvent.click(within(hr).getByRole('button', { name: 'Reset' }))
+    expect(await within(await section()).findByRole('status')).toHaveTextContent(
+      'Reset: Heart rate critical is back to the default, alerting below 40 or above 150 bpm.',
+    )
+    expect(hr).toHaveTextContent('The default.')
+    expect(calls(fetch, 'DELETE', `${wardPath}/heart_rate/critical`)).toHaveLength(1)
+  })
+
+  it('says when the ward has no patients any more', async () => {
+    renderApp({
+      path,
+      routes: wardRoutes({
+        [`PUT ${wardPath}/heart_rate/critical`]: () =>
+          json({ error: 'not_found', message: 'x' }, 404),
+      }),
+    })
+    const hr = await rule('Heart rate critical')
+    await userEvent.click(within(hr).getByRole('button', { name: 'Edit Heart rate critical' }))
+    const above = within(hr).getByLabelText('Alert above (bpm)')
+    await userEvent.clear(above)
+    await userEvent.type(above, '160')
+    await userEvent.click(within(hr).getByRole('button', { name: 'Review change' }))
+    await userEvent.click(within(hr).getByRole('button', { name: 'Save change' }))
+    expect(await within(hr).findByRole('alert')).toHaveTextContent(
+      "The ward has no patients any more, so its defaults can't be set.",
+    )
+  })
+
+  it('says when there was no ward default left to reset, and shows the rules again', async () => {
+    let hrNow = hrCriticalWard
+    const { fetch } = renderApp({
+      path,
+      routes: wardRoutes({
+        [`GET ${wardPath}`]: () =>
+          json({ thresholds: [spo2CriticalDefault, hrWarningDefault, hrNow] }),
+        [`DELETE ${wardPath}/heart_rate/critical`]: () => {
+          hrNow = hrCriticalDefault
+          return json({ error: 'not_found', message: 'x' }, 404)
+        },
+      }),
+    })
+    const hr = await rule('Heart rate critical')
+    await userEvent.click(
+      within(hr).getByRole('button', { name: 'Reset Heart rate critical to the default' }),
+    )
+    await userEvent.click(within(hr).getByRole('button', { name: 'Reset' }))
+    expect(await within(hr).findByRole('alert')).toHaveTextContent(
+      'There was no ward default to reset: someone may have reset it already.',
+    )
+    await waitFor(() => expect(hr).toHaveTextContent('The default.'))
+    expect(calls(fetch, 'GET', wardPath).length).toBeGreaterThan(1)
+  })
+
+  it('keeps the rules shown when the ward turns out to have no patients any more', async () => {
+    let wardGone = false
+    renderApp({
+      path,
+      routes: wardRoutes({
+        [`GET ${wardPath}`]: () =>
+          wardGone
+            ? json({ error: 'not_found', message: 'x' }, 404)
+            : json({ thresholds: [spo2CriticalDefault, hrWarningDefault, hrCriticalWard] }),
+        [`DELETE ${wardPath}/heart_rate/critical`]: () => {
+          wardGone = true
+          return json({ error: 'not_found', message: 'x' }, 404)
+        },
+      }),
+    })
+    const hr = await rule('Heart rate critical')
+    await userEvent.click(
+      within(hr).getByRole('button', { name: 'Reset Heart rate critical to the default' }),
+    )
+    await userEvent.click(within(hr).getByRole('button', { name: 'Reset' }))
+    expect(
+      await within(await section()).findByText('No ward by this name has patients in PulseSync.'),
+    ).toBeInTheDocument()
+    expect(within(hr).getByRole('alert')).toHaveTextContent(
+      'There was no ward default to reset: someone may have reset it already.',
+    )
+    expect(await section()).toHaveTextContent('These are the rules last loaded')
+  })
+
+  it('opens a ward whose path has a stray "%", typed in the address bar', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    renderApp({
+      path: '/wards/50%',
+      routes: wardRoutes({
+        'GET /v1/wards/50%25/thresholds': () => json({ thresholds: [hrCriticalWard] }),
+        'GET /v1/wards/50%25/thresholds/changes': () => json({ changes: [] }),
+      }),
+    })
+    expect(await screen.findByRole('heading', { level: 1, name: '50%' })).toBeInTheDocument()
+    expect(await rule('Heart rate critical')).toHaveTextContent("This ward's own setting.")
+  })
+
+  it('shows "page not found" for a ward path with more segments', async () => {
+    renderApp({ path: '/wards/a/b' })
+    expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeInTheDocument()
+  })
+
+  it('shows the server’s reason for a 409, and the rules in force again', async () => {
+    const { fetch } = renderApp({
+      path,
+      routes: wardRoutes({
+        [`PUT ${wardPath}/heart_rate/critical`]: () =>
+          json({ error: 'conflict', message: 'there is no single default rule' }, 409),
+      }),
+    })
+    const hr = await rule('Heart rate critical')
+    await userEvent.click(within(hr).getByRole('button', { name: 'Edit Heart rate critical' }))
+    const above = within(hr).getByLabelText('Alert above (bpm)')
+    await userEvent.clear(above)
+    await userEvent.type(above, '160')
+    await userEvent.click(within(hr).getByRole('button', { name: 'Review change' }))
+    await userEvent.click(within(hr).getByRole('button', { name: 'Save change' }))
+    expect(await within(hr).findByRole('alert')).toHaveTextContent(
+      'The server said: there is no single default rule. The rules in force are shown again.',
+    )
+    await waitFor(() => expect(calls(fetch, 'GET', wardPath)).toHaveLength(2))
+  })
+
+  it('is read-only for viewers', async () => {
+    renderApp({ path, routes: wardRoutes(viewer) })
+    await rule('Heart rate critical')
+    expect(within(await section()).queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('says when no ward by the name has patients', async () => {
+    renderApp({
+      path: '/wards/nowhere',
+      routes: {
+        'GET /v1/wards/nowhere/thresholds': () => json({ error: 'not_found', message: 'x' }, 404),
+        'GET /v1/wards/nowhere/thresholds/changes': () =>
+          json({ error: 'not_found', message: 'x' }, 404),
+        'GET /v1/thresholds/defaults': () => json({ thresholds: [] }),
+      },
+    })
+    expect(await within(await section()).findByRole('alert')).toHaveTextContent(
+      'No ward by this name has patients in PulseSync.',
+    )
+    expect(within(await section()).getAllByRole('alert')).toHaveLength(1)
+    expect(await section()).not.toHaveTextContent('Recent changes')
+    expect(await section()).not.toHaveTextContent('Changes apply')
+  })
+
+  it.each([
+    ['a/b', '/v1/wards/a%2Fb/thresholds'],
+    ['a%2Fb', '/v1/wards/a%252Fb/thresholds'],
+    ['50%', '/v1/wards/50%25/thresholds'],
+    ['Ward #2?', '/v1/wards/Ward%20%232%3F/thresholds'],
+  ])('opens ward %j from its link on the overview', async (name, apiPath) => {
+    renderApp({
+      routes: {
+        'GET /v1/wards': () => json({ wards: [{ name, patients: 1 }] }),
+        'GET /v1/patients': () =>
+          json({ patients: [{ id: 'p1', display_name: 'Ada', ward: name, device_ids: [] }] }),
+        [`GET ${apiPath}`]: () => json({ thresholds: [hrCriticalWard] }),
+        [`GET ${apiPath}/changes`]: () => json({ changes: [] }),
+        'GET /v1/thresholds/defaults': () => json({ thresholds: [hrCriticalDefault] }),
+      },
+    })
+    await userEvent.click(await screen.findByRole('link', { name }))
+    expect(await screen.findByRole('heading', { level: 1, name })).toBeInTheDocument()
+    expect(await rule('Heart rate critical')).toHaveTextContent("This ward's own setting.")
   })
 })

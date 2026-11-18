@@ -58,7 +58,7 @@ function routes(overrides = {}) {
     'GET /v1/patients/p1': () => json(patient),
     'GET /v1/patients/p1/telemetry': telemetry(),
     'GET /v1/patients/p1/thresholds': () => json({ thresholds: [hrWarning, hrCritical] }),
-    ...emptyThresholdRoutes('p1'),
+    ...emptyThresholdRoutes('p1', 'ICU'),
     ...overrides,
   }
 }
@@ -470,7 +470,7 @@ describe('patient vitals history', () => {
         'GET /v1/patients/p2': () => json({ ...patient, id: 'p2', display_name: 'Bo' }),
         'GET /v1/patients/p2/telemetry': telemetry(),
         'GET /v1/patients/p2/thresholds': () => json({ thresholds: [] }),
-        ...emptyThresholdRoutes('p2'),
+        ...emptyThresholdRoutes('p2', 'ICU'),
       }),
     })
     await screen.findByRole('figure', { name: 'Heart rate' })
