@@ -11,7 +11,7 @@ it('keeps the patient page when the vitals section can’t be loaded', async () 
   renderApp({
     path: '/patients/p1',
     routes: {
-      ...emptyHistoryRoutes('p1'),
+      ...emptyHistoryRoutes('p1', 'ICU'),
       'GET /v1/patients/p1': () =>
         json({ id: 'p1', display_name: 'Ada', ward: 'ICU', device_ids: ['d1'] }),
     },

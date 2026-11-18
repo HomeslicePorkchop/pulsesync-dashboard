@@ -6,6 +6,7 @@ import { fitSubscription, type LiveStatus } from '../live/LiveFeed'
 import { useLiveWard, type LiveWard } from '../live/useLiveWard'
 import type { ActiveAlert, TileState, VitalKey, Vitals } from '../live/wardState'
 import { ApiErrorMessage } from './ApiErrorMessage'
+import { wardPath } from './wardPath'
 
 async function loadOverview(client: ApiClient, signal: AbortSignal) {
   const [{ wards }, { patients }] = await Promise.all([
@@ -83,7 +84,13 @@ function LiveWards({
         )}
         <div className="ward-list">
           {names.map((name) => (
-            <WardCard key={name} title={name} patients={byWard.get(name)!} live={live} />
+            <WardCard
+              key={name}
+              title={name}
+              ward={name}
+              patients={byWard.get(name)!}
+              live={live}
+            />
           ))}
           {unassigned.length > 0 && <WardCard title="No ward" patients={unassigned} live={live} />}
         </div>
@@ -124,17 +131,21 @@ function ConnectionBanner({ status }: { status: LiveStatus }) {
 
 function WardCard({
   title,
+  ward,
   patients,
   live,
 }: {
   title: string
+  /** The ward's name, to link to its page; undefined for patients with no ward. */
+  ward?: string
   patients: Patient[]
   live: LiveWard
 }) {
   return (
     <article className="ward" aria-label={title}>
       <h2>
-        {title} <span className="count">{patients.length}</span>
+        {ward ? <Link to={wardPath(ward)}>{title}</Link> : title}{' '}
+        <span className="count">{patients.length}</span>
       </h2>
       {patients.length === 0 ? (
         <p className="empty">No patients</p>

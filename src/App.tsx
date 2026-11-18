@@ -6,6 +6,7 @@ import { NotFoundPage } from './pages/NotFoundPage'
 import { PatientDetailPage } from './pages/PatientDetailPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { WardOverviewPage } from './pages/WardOverviewPage'
+import { WardPage } from './pages/WardPage'
 
 export function App() {
   return (
@@ -20,6 +21,7 @@ export function App() {
       >
         <Route index element={<WardOverviewPage />} />
         <Route path="patients/:id" element={<PatientDetailPage />} />
+        <Route path="wards/:ward" element={<WardPage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>

@@ -24,28 +24,49 @@ import {
 const changesShown = 20
 
 /**
- * A patient's alert rules: the defaults, and the patient's own overrides of
- * them, which clinicians can set and reset here after confirming. Every
- * change is audited by the API, and listed under the rules. `onChanged` is
- * called after each saved change, so other parts of the page can refresh.
+ * Whose rules a section shows: a patient's (with the ward they're on, whose
+ * defaults their overrides replace), or a ward's defaults.
+ */
+export type ThresholdScope =
+  { kind: 'patient'; id: string; ward: string | null } | { kind: 'ward'; ward: string }
+
+function checkRules(r: { thresholds?: unknown } | undefined): Threshold[] {
+  // Checked here, so a bad reply shows as an error rather than breaking the page.
+  if (!Array.isArray(r?.thresholds)) throw new Error('Unusable thresholds reply: bad thresholds')
+  return r.thresholds.filter(isRule)
+}
+
+/**
+ * A patient's or a ward's alert rules: the defaults, and the patient's or
+ * ward's own settings that replace them, which clinicians can set and reset
+ * here after confirming. Every change is audited by the API, and listed
+ * under the rules. `onChanged` is called after each saved change, so other
+ * parts of the page can refresh.
  */
 export function ThresholdsSection({
-  patientId,
+  scope,
   onChanged,
 }: {
-  patientId: string
-  onChanged(): void
+  scope: ThresholdScope
+  onChanged?(): void
 }) {
   const canEdit = useStaff().role === 'clinician'
-  const rules = useApi(`rules:${patientId}`, (client, signal) =>
-    unwrap(
-      client.GET('/v1/patients/{id}/thresholds', { params: { path: { id: patientId } }, signal }),
-    ).then((r) => {
-      // Checked here, so a bad reply shows as an error rather than breaking the page.
-      if (!Array.isArray(r?.thresholds))
-        throw new Error('Unusable thresholds reply: bad thresholds')
-      return r.thresholds.filter(isRule)
-    }),
+  const key = scope.kind === 'patient' ? `patient:${scope.id}` : `ward:${scope.ward}`
+  const rules = useApi(`rules:${key}`, (client, signal) =>
+    (scope.kind === 'patient'
+      ? unwrap(
+          client.GET('/v1/patients/{id}/thresholds', {
+            params: { path: { id: scope.id } },
+            signal,
+          }),
+        )
+      : unwrap(
+          client.GET('/v1/wards/{ward}/thresholds', {
+            params: { path: { ward: scope.ward } },
+            signal,
+          }),
+        )
+    ).then(checkRules),
   )
   const defaults = useApi('threshold-defaults', (client, signal) =>
     unwrap(client.GET('/v1/thresholds/defaults', { signal })).then((r) => {
@@ -53,12 +74,34 @@ export function ThresholdsSection({
       return r.thresholds.filter(isRule)
     }),
   )
-  const changes = useApi(`threshold-changes:${patientId}`, (client, signal) =>
-    unwrap(
-      client.GET('/v1/patients/{id}/thresholds/changes', {
-        params: { path: { id: patientId }, query: { limit: changesShown } },
-        signal,
-      }),
+  // A patient's override replaces their ward's rule in force, if they're on a
+  // ward: its own default, or the global one.
+  const patientWard = scope.kind === 'patient' ? scope.ward : null
+  const wardRules = useApi(`ward-rules:${patientWard ?? ''}`, (client, signal) =>
+    patientWard === null
+      ? Promise.resolve([])
+      : unwrap(
+          client.GET('/v1/wards/{ward}/thresholds', {
+            params: { path: { ward: patientWard } },
+            signal,
+          }),
+        ).then(checkRules),
+  )
+  const fallbacks = patientWard === null ? defaults : wardRules
+  const changes = useApi(`threshold-changes:${key}`, (client, signal) =>
+    (scope.kind === 'patient'
+      ? unwrap(
+          client.GET('/v1/patients/{id}/thresholds/changes', {
+            params: { path: { id: scope.id }, query: { limit: changesShown } },
+            signal,
+          }),
+        )
+      : unwrap(
+          client.GET('/v1/wards/{ward}/thresholds/changes', {
+            params: { path: { ward: scope.ward }, query: { limit: changesShown } },
+            signal,
+          }),
+        )
     ).then((r) => {
       if (!Array.isArray(r?.changes)) throw new Error('Unusable changes reply: bad changes')
       return r.changes.filter(isChange)
@@ -88,8 +131,9 @@ export function ThresholdsSection({
   function reloadAll() {
     rules.reload()
     defaults.reload()
+    if (patientWard !== null) wardRules.reload()
     changes.reload()
-    onChanged()
+    onChanged?.()
   }
 
   let list: ReactNode = null
@@ -110,7 +154,7 @@ export function ThresholdsSection({
       rules.reload()
       setNotice(message)
       changes.reload()
-      onChanged()
+      onChanged?.()
     }
     // Two rules with the same metric and severity are told apart by window.
     const counts = new Map<string, number>()
@@ -120,7 +164,7 @@ export function ThresholdsSection({
     }
     list =
       shown.length === 0 ? (
-        <p className="empty">No alert rules apply to this patient.</p>
+        <p className="empty">No alert rules apply to this {scope.kind}.</p>
       ) : (
         <ul className="rule-list">
           {shown.map((t) => {
@@ -128,14 +172,14 @@ export function ThresholdsSection({
             return (
               <RuleItem
                 key={ruleId(t)}
-                patientId={patientId}
+                scope={scope}
                 rule={t}
                 name={
                   counts.get(`${t.metric}:${t.severity}`)! > 1
                     ? `${ruleName(t)}, ${describeWindow(t.window_seconds)}`
                     : ruleName(t)
                 }
-                fallback={edit.fallback}
+                fallback={fallbackFor(t, fallbacks)}
                 editable={canEdit && edit.ok && !stale}
                 lockNote={canEdit && !stale ? edit.note : ''}
                 onStart={() => setNotice('')}
@@ -148,6 +192,28 @@ export function ThresholdsSection({
       )
   }
 
+  const noSuchWard =
+    scope.kind === 'ward' &&
+    rules.status === 'error' &&
+    rules.error instanceof ApiError &&
+    rules.error.status === 404
+
+  const noSuchWardMessage = (
+    <p className="error" role="alert">
+      No ward by this name has patients in PulseSync.
+    </p>
+  )
+  // Just that, unless there are rules already shown: then above them, as
+  // they were last loaded, so a message about a save in them stays.
+  if (noSuchWard && !base) {
+    return (
+      <section aria-labelledby="thresholds-title">
+        <h2 id="thresholds-title">Alert thresholds</h2>
+        {noSuchWardMessage}
+      </section>
+    )
+  }
+
   return (
     <section aria-labelledby="thresholds-title">
       <h2 id="thresholds-title">Alert thresholds</h2>
@@ -155,14 +221,18 @@ export function ThresholdsSection({
         {canEdit
           ? 'Changes apply within a few seconds, and are recorded with your name.'
           : 'Only clinicians can change alert thresholds.'}{' '}
-        Defaults apply to every patient; an override replaces one for this patient only.
+        {scope.kind === 'patient'
+          ? 'Defaults apply to every patient, unless their ward has its own; an override replaces either for this patient only.'
+          : "A ward's own default replaces the global one for every patient on the ward, unless the patient has an override."}
       </p>
       {/* Always present, so a new message is announced. */}
       <div role="status">{notice && <p className="notice">{notice}</p>}</div>
       {!base && rules.status === 'loading' && <p className="status">Loading alert thresholds…</p>}
-      {rules.status === 'error' && (
-        <ApiErrorMessage error={rules.error} what="the alert thresholds" retry={rules} />
-      )}
+      {noSuchWard
+        ? noSuchWardMessage
+        : rules.status === 'error' && (
+            <ApiErrorMessage error={rules.error} what="the alert thresholds" retry={rules} />
+          )}
       {stale && base && (
         <p className="hint">
           These are the rules last loaded, and may be out of date. They can be changed once they
@@ -172,6 +242,13 @@ export function ThresholdsSection({
       {list}
       {defaults.status === 'error' && (
         <ApiErrorMessage error={defaults.error} what="the default rules" retry={defaults} />
+      )}
+      {patientWard !== null && wardRules.status === 'error' && (
+        <ApiErrorMessage
+          error={wardRules.error}
+          what="the ward's default rules"
+          retry={wardRules}
+        />
       )}
       <h3>Recent changes</h3>
       {changes.status === 'loading' && <p className="status">Loading changes…</p>}
@@ -184,34 +261,38 @@ export function ThresholdsSection({
 }
 
 /**
- * Whether a rule can be changed here. The API finds an override by metric
- * and severity alone, at the window of the one default rule with those: so
- * a rule can be changed only if that default exists, is the only one, and
- * has its window. Otherwise a change would land on a different rule than the
- * one shown, or fail. `fallback` is that default; `note` says why not.
+ * The rule an override (or a ward's own default) replaces, from the rules
+ * below it: null if there's none, undefined if they're not known.
+ */
+function fallbackFor(
+  rule: Threshold,
+  fallbacks: { status: 'loading' } | { status: 'error' } | { status: 'success'; data: Threshold[] },
+): Threshold | null | undefined {
+  if (fallbacks.status !== 'success') return undefined
+  return fallbacks.data.find((d) => ruleId(d) === ruleId(rule)) ?? null
+}
+
+/**
+ * Whether a rule can be changed here. The API finds an override (or a
+ * ward's default) by metric and severity alone, at the window of the one
+ * global default rule with those: so a rule can be changed only if that
+ * default exists, is the only one, and has its window. Otherwise a change
+ * would land on a different rule than the one shown, or fail. `note` says
+ * why not.
  */
 function editability(
   rule: Threshold,
   defaults: { status: 'loading' } | { status: 'error' } | { status: 'success'; data: Threshold[] },
-): { ok: boolean; fallback: Threshold | null | undefined; note: string } {
-  if (defaults.status === 'loading') return { ok: false, fallback: undefined, note: '' }
+): { ok: boolean; note: string } {
+  if (defaults.status === 'loading') return { ok: false, note: '' }
   if (defaults.status === 'error') {
-    return {
-      ok: false,
-      fallback: undefined,
-      note: 'It can be changed once the default rules have loaded.',
-    }
+    return { ok: false, note: 'It can be changed once the default rules have loaded.' }
   }
   const same = defaults.data.filter((d) => d.metric === rule.metric && d.severity === rule.severity)
-  const match = same.find((d) => d.window_seconds === rule.window_seconds) ?? null
-  if (same.length !== 1 || !match) {
-    return {
-      ok: false,
-      fallback: match,
-      note: "It can't be changed here: it doesn't match a single default rule.",
-    }
+  if (same.length !== 1 || same[0].window_seconds !== rule.window_seconds) {
+    return { ok: false, note: "It can't be changed here: it doesn't match a single default rule." }
   }
-  return { ok: true, fallback: match, note: '' }
+  return { ok: true, note: '' }
 }
 
 type Mode =
@@ -224,10 +305,12 @@ type Mode =
       min: number | null
       max: number | null
     }
-  | { kind: 'confirm-reset' }
+  // What it restores, as known when the confirmation opened: a reload of the
+  // rules below it mustn't change the question being confirmed.
+  | { kind: 'confirm-reset'; fallback: Threshold | null }
 
 function RuleItem({
-  patientId,
+  scope,
   rule,
   name,
   fallback,
@@ -237,11 +320,11 @@ function RuleItem({
   onSaved,
   onUncertain,
 }: {
-  patientId: string
+  scope: ThresholdScope
   rule: Threshold
   /** The rule's name, with its window if another rule shares its metric and severity. */
   name: string
-  /** The default this rule's override replaces: null if there's none, undefined if not known. */
+  /** The rule this one replaces, if it's the patient's or ward's own: null if there's none, undefined if not known. */
   fallback: Threshold | null | undefined
   editable: boolean
   /** Why a clinician can't change it, if they can't. */
@@ -258,6 +341,8 @@ function RuleItem({
   const { title, noun, unit, lo, hi } = metrics[rule.metric]
   const id = ruleId(rule).replaceAll(':', '-')
   const current = describeBounds(rule.metric, rule.min_value, rule.max_value)
+  // Whether it's the patient's or ward's own setting, which can be reset.
+  const own = rule.source === (scope.kind === 'patient' ? 'override' : 'ward')
 
   function startEditing() {
     onStart()
@@ -295,14 +380,17 @@ function RuleItem({
     setSaving(true)
     setSaveError(null)
     const reset = mode.kind === 'confirm-reset'
-    const path = { id: patientId, metric: rule.metric, severity: rule.severity }
+    const rulePath = { metric: rule.metric, severity: rule.severity }
+    const body = mode.kind === 'confirm-set' ? { min_value: mode.min, max_value: mode.max } : null
     try {
-      const reply =
-        mode.kind === 'confirm-set'
+      let reply: Threshold
+      if (scope.kind === 'patient') {
+        const path = { id: scope.id, ...rulePath }
+        reply = body
           ? await unwrap(
               client.PUT('/v1/patients/{id}/thresholds/{metric}/{severity}', {
                 params: { path },
-                body: { min_value: mode.min, max_value: mode.max },
+                body,
               }),
             )
           : await unwrap(
@@ -310,17 +398,32 @@ function RuleItem({
                 params: { path },
               }),
             )
+      } else {
+        const path = { ward: scope.ward, ...rulePath }
+        reply = body
+          ? await unwrap(
+              client.PUT('/v1/wards/{ward}/thresholds/{metric}/{severity}', {
+                params: { path },
+                body,
+              }),
+            )
+          : await unwrap(
+              client.DELETE('/v1/wards/{ward}/thresholds/{metric}/{severity}', {
+                params: { path },
+              }),
+            )
+      }
       const next = isRule(reply) && ruleId(reply) === ruleId(rule) ? reply : null
       const now = next ? describeBounds(next.metric, next.min_value, next.max_value) : null
       onSaved(
         next,
         reset
-          ? `Reset: ${name} is back to the default${now ? `, alerting ${now}` : ''}.`
+          ? `Reset: ${name} is back to ${defaultName(next ?? (mode.kind === 'confirm-reset' ? mode.fallback : null))}${now ? `, alerting ${now}` : ''}.`
           : `Saved: ${name} now alerts ${now ?? 'with the new bounds'}.`,
       )
       setMode({ kind: 'view', focus: true })
     } catch (error) {
-      const failure = describeSaveError(error, reset)
+      const failure = describeSaveError(error, reset, scope.kind)
       setSaveError({ message: failure.message, signOut: failure.signOut })
       if (failure.reload) {
         // The rules shown may not be the ones in force: show those instead,
@@ -343,9 +446,7 @@ function RuleItem({
         Alerts {current} ({describeWindow(rule.window_seconds)}).
       </p>
       <p className="hint">
-        {rule.source === 'override'
-          ? `This patient's own setting. ${describeDefault(fallback)}`
-          : 'The default.'}
+        {describeSource(rule, scope, own, fallback)}
         {lockNote && ` ${lockNote}`}
       </p>
 
@@ -360,18 +461,19 @@ function RuleItem({
           >
             Edit
           </button>
-          {rule.source === 'override' && (
+          {/* Only once it's known what a reset restores, so the confirmation can say. */}
+          {own && fallback !== undefined && (
             <button
               type="button"
               className="secondary"
               onClick={() => {
                 onStart()
                 setSaveError(null)
-                setMode({ kind: 'confirm-reset' })
+                setMode({ kind: 'confirm-reset', fallback })
               }}
-              aria-label={`Reset ${name} to the default`}
+              aria-label={`Reset ${name} to ${defaultName(fallback)}`}
             >
-              Reset to default
+              Reset to {fallback?.source === 'ward' ? "ward's default" : 'default'}
             </button>
           )}
         </div>
@@ -430,8 +532,8 @@ function RuleItem({
           <Question>
             {mode.kind === 'confirm-set'
               ? `Change ${name} from alerting ${current} to alerting ${describeBounds(rule.metric, mode.min, mode.max)}?`
-              : fallback
-                ? `Reset ${name} to the default, alerting ${describeBounds(fallback.metric, fallback.min_value, fallback.max_value)}?`
+              : mode.fallback
+                ? `Reset ${name} to ${defaultName(mode.fallback)}, alerting ${describeBounds(mode.fallback.metric, mode.fallback.min_value, mode.fallback.max_value)}?`
                 : `Reset ${name} to the default?`}{' '}
             It applies within a few seconds.
             {mode.kind === 'confirm-set' && rule.min_value !== null && mode.min === null && (
@@ -504,10 +606,34 @@ function Question({ children }: { children: ReactNode }) {
   )
 }
 
+/** "the ward's default" for a ward's rule, else "the default". */
+function defaultName(rule: Threshold | null): string {
+  return rule?.source === 'ward' ? "the ward's default" : 'the default'
+}
+
+/** Whose rule it is, and for the patient's or ward's own, what it replaces. */
+function describeSource(
+  rule: Threshold,
+  scope: ThresholdScope,
+  own: boolean,
+  fallback: Threshold | null | undefined,
+): string {
+  if (own) {
+    const whose =
+      scope.kind === 'patient' ? "This patient's own setting." : "This ward's own setting."
+    return `${whose} ${describeDefault(fallback)}`.trimEnd()
+  }
+  if (rule.source === 'ward') return "The ward's default."
+  return 'The default.'
+}
+
 function describeDefault(fallback: Threshold | null | undefined): string {
   if (fallback === undefined) return ''
   if (fallback === null) return 'There is no default rule for it.'
-  return `The default alerts ${describeBounds(fallback.metric, fallback.min_value, fallback.max_value)}.`
+  const bounds = describeBounds(fallback.metric, fallback.min_value, fallback.max_value)
+  return fallback.source === 'ward'
+    ? `The ward's default alerts ${bounds}.`
+    : `The default alerts ${bounds}.`
 }
 
 /** For a save that may or may not have taken effect. */ const uncertain =
@@ -523,6 +649,7 @@ function describeDefault(fallback: Threshold | null | undefined): string {
 function describeSaveError(
   error: unknown,
   reset: boolean,
+  scope: ThresholdScope['kind'],
 ): { message: string; reload: boolean; signOut: boolean } {
   const err = error instanceof Error ? error : new Error(String(error))
   if (err instanceof ApiError) {
@@ -541,8 +668,10 @@ function describeSaveError(
       case 404:
         return {
           message: reset
-            ? 'There was no override to reset: someone may have reset it already. The rules in force are shown again.'
-            : 'The patient is no longer in PulseSync.',
+            ? `There was no ${scope === 'patient' ? 'override' : 'ward default'} to reset: someone may have reset it already. The rules in force are shown again.`
+            : scope === 'patient'
+              ? 'The patient is no longer in PulseSync.'
+              : "The ward has no patients any more, so its defaults can't be set.",
           reload: reset,
           signOut: false,
         }
