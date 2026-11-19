@@ -177,6 +177,19 @@ label {
   padding: 0 0.5rem;
 }
 
+/* Read by screen readers, not shown. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .app-main {
   padding: 1.5rem 1rem;
   max-width: 72rem;
@@ -261,7 +274,8 @@ label {
 
 .ward-list {
   display: grid;
-  gap: 1.5rem;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: 1rem;
 }
 
 .tile-grid {
