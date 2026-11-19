@@ -3,8 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { emptyHistoryRoutes, fakeAuth, json, nurse, renderApp } from './test/helpers'
 
 const emptyWard = {
-  'GET /v1/wards': () => json({ wards: [] }),
-  'GET /v1/patients': () => json({ patients: [] }),
+  'GET /v1/wards': () => json({ wards: [], unassigned: 0 }),
 }
 
 describe('signing in', () => {
@@ -99,49 +98,10 @@ describe('ward overview', () => {
     const { fetch } = renderApp({ routes: emptyWard })
     expect(await screen.findByText('No patients are being monitored yet.')).toBeInTheDocument()
     const paths = fetch.mock.calls.map(([req]) => new URL(req.url).pathname)
-    expect(paths).toEqual(expect.arrayContaining(['/v1/me', '/v1/wards', '/v1/patients']))
+    expect(paths).toEqual(expect.arrayContaining(['/v1/me', '/v1/wards']))
     for (const [req] of fetch.mock.calls) {
       expect(req.headers.get('Authorization')).toBe(`Bearer token-for-${nurse.uid}`)
     }
-  })
-
-  it('groups patients by ward and links to each one', async () => {
-    renderApp({
-      routes: {
-        'GET /v1/wards': () => json({ wards: [{ name: 'ICU', patients: 1 }] }),
-        'GET /v1/patients': () =>
-          json({
-            patients: [
-              { id: 'p/1', display_name: 'Ada', ward: 'ICU', device_ids: [] },
-              { id: 'p2', display_name: '', ward: null, device_ids: [] },
-              { id: 'p3', display_name: 'Bo', ward: '', device_ids: [] },
-            ],
-          }),
-      },
-    })
-    const icu = await screen.findByRole('article', { name: 'ICU' })
-    expect(within(icu).getByRole('link', { name: 'Ada' })).toHaveAttribute(
-      'href',
-      '/patients/p%2F1',
-    )
-    const noWard = screen.getByRole('article', { name: 'No ward' })
-    expect(within(noWard).getByRole('link', { name: 'p2' })).toBeInTheDocument()
-    expect(within(noWard).getByRole('link', { name: 'Bo' })).toBeInTheDocument()
-    expect(screen.getAllByRole('article')).toHaveLength(2)
-  })
-
-  it("shows a patient whose ward /v1/wards didn't list, and wards with no patients", async () => {
-    renderApp({
-      routes: {
-        'GET /v1/wards': () => json({ wards: [{ name: 'Ward B', patients: 0 }] }),
-        'GET /v1/patients': () =>
-          json({ patients: [{ id: 'p1', display_name: 'Ada', ward: 'Ward A', device_ids: [] }] }),
-      },
-    })
-    const cards = await screen.findAllByRole('article')
-    expect(cards.map((c) => c.getAttribute('aria-label'))).toEqual(['Ward A', 'Ward B'])
-    expect(within(cards[0]).getByRole('link', { name: 'Ada' })).toBeInTheDocument()
-    expect(within(cards[1]).getByText('No patients')).toBeInTheDocument()
   })
 
   it("says when the wards couldn't be loaded", async () => {

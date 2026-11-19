@@ -886,6 +886,8 @@ export interface operations {
         content: {
           'application/json': {
             wards: components['schemas']['Ward'][]
+            /** @description How many patients are in no ward; `GET /v1/patients?unassigned=true` lists them */
+            unassigned: number
           }
         }
       }
@@ -1058,8 +1060,10 @@ export interface operations {
   listPatients: {
     parameters: {
       query?: {
-        /** @description Only patients in this ward */
+        /** @description Only patients in this ward; empty or left out for all patients */
         ward?: string
+        /** @description If `true`, only patients in no ward; `false`, empty or left out for no such filter. `true` can't be combined with `ward`, even an empty one (400). */
+        unassigned?: boolean
       }
       header?: never
       path?: never
@@ -1078,6 +1082,7 @@ export interface operations {
           }
         }
       }
+      400: components['responses']['BadRequest']
       401: components['responses']['Unauthenticated']
       403: components['responses']['Forbidden']
       429: components['responses']['TooManyRequests']

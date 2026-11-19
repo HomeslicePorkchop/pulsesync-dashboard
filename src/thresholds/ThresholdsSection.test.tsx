@@ -883,6 +883,8 @@ describe('ward alert thresholds', () => {
 
   function wardRoutes(overrides = {}) {
     return {
+      // The ward page's live tiles.
+      'GET /v1/patients': () => json({ patients: [] }),
       [`GET ${wardPath}`]: () =>
         json({ thresholds: [spo2CriticalDefault, hrWarningDefault, hrCriticalWard] }),
       'GET /v1/thresholds/defaults': () =>
@@ -1054,6 +1056,26 @@ describe('ward alert thresholds', () => {
     expect(await rule('Heart rate critical')).toHaveTextContent("This ward's own setting.")
   })
 
+  it('starts afresh on moving to another ward, leaving an open change behind', async () => {
+    const { navigate } = renderApp({
+      path,
+      routes: wardRoutes({
+        'GET /v1/wards/Ward%20B/thresholds': () => json({ thresholds: [hrCriticalWard] }),
+        'GET /v1/wards/Ward%20B/thresholds/changes': () => json({ changes: [] }),
+      }),
+    })
+    const hr = await rule('Heart rate critical')
+    await userEvent.click(within(hr).getByRole('button', { name: 'Edit Heart rate critical' }))
+    expect(within(hr).getByLabelText('Alert below (bpm)')).toBeInTheDocument()
+    navigate('/wards/Ward%20B')
+    expect(await screen.findByRole('heading', { level: 1, name: 'Ward B' })).toBeInTheDocument()
+    const next = await rule('Heart rate critical')
+    expect(
+      within(next).getByRole('button', { name: 'Edit Heart rate critical' }),
+    ).toBeInTheDocument()
+    expect(within(next).queryByLabelText('Alert below (bpm)')).not.toBeInTheDocument()
+  })
+
   it('shows "page not found" for a ward path with more segments', async () => {
     renderApp({ path: '/wards/a/b' })
     expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeInTheDocument()
@@ -1094,6 +1116,7 @@ describe('ward alert thresholds', () => {
         'GET /v1/wards/nowhere/thresholds/changes': () =>
           json({ error: 'not_found', message: 'x' }, 404),
         'GET /v1/thresholds/defaults': () => json({ thresholds: [] }),
+        'GET /v1/patients': () => json({ patients: [] }),
       },
     })
     expect(await within(await section()).findByRole('alert')).toHaveTextContent(
@@ -1112,9 +1135,13 @@ describe('ward alert thresholds', () => {
   ])('opens ward %j from its link on the overview', async (name, apiPath) => {
     renderApp({
       routes: {
-        'GET /v1/wards': () => json({ wards: [{ name, patients: 1 }] }),
-        'GET /v1/patients': () =>
-          json({ patients: [{ id: 'p1', display_name: 'Ada', ward: name, device_ids: [] }] }),
+        'GET /v1/wards': () => json({ wards: [{ name, patients: 1 }], unassigned: 0 }),
+        'GET /v1/patients': (request: Request) => {
+          expect(new URL(request.url).searchParams.get('ward')).toBe(name)
+          return json({
+            patients: [{ id: 'p1', display_name: 'Ada', ward: name, device_ids: [] }],
+          })
+        },
         [`GET ${apiPath}`]: () => json({ thresholds: [hrCriticalWard] }),
         [`GET ${apiPath}/changes`]: () => json({ changes: [] }),
         'GET /v1/thresholds/defaults': () => json({ thresholds: [hrCriticalDefault] }),
