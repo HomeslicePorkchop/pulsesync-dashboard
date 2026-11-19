@@ -9,11 +9,14 @@ export default class FakeUplot {
   static instances: FakeUplot[] = []
   readonly opts: uPlot.Options
   data: uPlot.AlignedData
+  /** The element the chart was made in. */
+  readonly target: HTMLElement | undefined
   destroyed = false
 
-  constructor(opts: uPlot.Options, data: uPlot.AlignedData) {
+  constructor(opts: uPlot.Options, data: uPlot.AlignedData, target?: HTMLElement) {
     this.opts = opts
     this.data = data
+    this.target = target
     FakeUplot.instances.push(this)
   }
 

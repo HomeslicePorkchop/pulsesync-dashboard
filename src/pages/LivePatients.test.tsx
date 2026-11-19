@@ -1,6 +1,6 @@
 import { act, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { json, renderApp } from '../test/helpers'
+import { flushEffects, json, noSocket, renderApp } from '../test/helpers'
 
 const second = 1000
 const patients = [
@@ -37,19 +37,13 @@ const routes = {
 }
 
 /**
- * The page's live feed's first socket, once its effect has run: the ward
- * cards can render before it does (it did on a cold CI run).
+ * The page's live feed's first socket, once its effect has run: the tiles
+ * can render before it does (they did on a cold CI run).
  */
 async function firstSocket(live: ReturnType<typeof renderApp>['live']) {
-  for (let i = 0; i < 20 && live.sockets.length === 0; i++) await act(async () => {})
+  await flushEffects(() => live.sockets.length > 0)
   expect(live.sockets.length).toBeGreaterThan(0)
   return live.sockets[0]
-}
-
-/** Asserts no live feed opens, waiting as long as firstSocket would for one. */
-async function noSocket(live: ReturnType<typeof renderApp>['live']) {
-  for (let i = 0; i < 20; i++) await act(async () => {})
-  expect(live.sockets).toHaveLength(0)
 }
 
 function wait(ms: number) {
@@ -184,14 +178,12 @@ describe("a ward's live patients", () => {
 
   it('keeps a critical alert through an outage, and clears it only after 60 s back in range', async () => {
     // Every timer is fake here, including the reconnect delay, so this doesn't
-    // depend on real time; the page is waited for by flushing promises.
+    // depend on real time; the page is waited for with flushEffects.
     vi.useFakeTimers({
       toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
     })
     const app = renderApp({ path: '/wards/ICU', routes })
-    for (let i = 0; i < 20 && !screen.queryByRole('listitem', { name: /^Ada:/ }); i++) {
-      await act(async () => {})
-    }
+    await flushEffects(() => screen.queryByRole('listitem', { name: /^Ada:/ }) !== null)
     const feed = app.live
     const socket = await firstSocket(feed)
     socket.open()
@@ -330,6 +322,7 @@ describe("a ward's live patients", () => {
     })
     navigate('/wards/W2')
     await screen.findByRole('listitem', { name: /^Di:/ })
+    await flushEffects(() => feed.socket !== socket) // the next ward's feed
     expect(socket.closedWith).toBe(1000)
     expect(screen.queryByRole('listitem', { name: /^Ada:/ })).not.toBeInTheDocument()
     const next = feed.socket

@@ -1,5 +1,5 @@
 import { screen, within } from '@testing-library/react'
-import { json, renderApp } from '../test/helpers'
+import { json, noSocket, renderApp } from '../test/helpers'
 
 describe('ward overview', () => {
   it('lists the wards with their counts, linking to each, without loading patients', async () => {
@@ -33,7 +33,7 @@ describe('ward overview', () => {
     )
     const paths = fetch.mock.calls.map(([r]) => new URL(r.url).pathname)
     expect(paths).not.toContain('/v1/patients')
-    expect(live.sockets).toHaveLength(0)
+    await noSocket(live)
   })
 
   it('leaves out the "No ward" card when every patient has a ward', async () => {
