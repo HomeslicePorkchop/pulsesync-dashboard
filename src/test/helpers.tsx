@@ -38,6 +38,30 @@ export function fakeAuth(initial: AuthUser | null = null) {
 
 type Handler = (request: Request) => Response | Promise<Response>
 
+// Node's, which tests run in; the app's types are the browser's, without it.
+declare function setImmediate(callback: () => void): unknown
+// Kept before any test fakes it, as React's scheduler keeps its own.
+const realSetImmediate = setImmediate
+
+/**
+ * Lets React run its pending effects, until `done` (at most 20 tries). An
+ * update made outside act (e.g. as a fetch resolves while findBy* polls)
+ * leaves them to React's scheduler: setImmediate tasks in Node, which a
+ * microtask-only act can't reach, which findBy* can resolve before, and which
+ * a long render spreads over several turns.
+ */
+export async function flushEffects(done: () => boolean) {
+  for (let i = 0; i < 20 && !done(); i++) {
+    await act(() => new Promise<void>((resolve) => realSetImmediate(resolve)))
+  }
+}
+
+/** Asserts no live feed opens, waiting as long as flushEffects would for one. */
+export async function noSocket(live: ReturnType<typeof renderApp>['live']) {
+  await flushEffects(() => live.sockets.length > 0)
+  expect(live.sockets).toHaveLength(0)
+}
+
 export function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,

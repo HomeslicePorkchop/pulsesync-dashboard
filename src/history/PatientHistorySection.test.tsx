@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import type uPlot from 'uplot'
 import FakeUplot from '../test/fakeUplot'
 import { setDarkMode } from '../test/fakeMatchMedia'
-import { emptyThresholdRoutes, json, renderApp } from '../test/helpers'
+import { emptyThresholdRoutes, flushEffects, json, renderApp } from '../test/helpers'
 
 const patient = { id: 'p1', display_name: 'Ada', ward: 'ICU', device_ids: ['d1'] }
 const hrWarning = {
@@ -75,6 +75,23 @@ function chart(index: number) {
   return live[index]
 }
 
+/**
+ * Waits for the three vitals' charts. Each is made in an effect after its
+ * figure renders, which can run after findByRole has found the figure.
+ */
+async function chartsShown() {
+  await screen.findByRole('figure', { name: 'Heart rate' })
+  const shown = () =>
+    screen
+      .getAllByRole('figure')
+      .every((figure) =>
+        FakeUplot.instances.some((c) => !c.destroyed && figure.contains(c.target!)),
+      )
+  await flushEffects(shown)
+  expect(screen.getAllByRole('figure')).toHaveLength(3)
+  expect(shown()).toBe(true)
+}
+
 async function vitalsSection() {
   return screen.findByRole('region', { name: 'Vitals' })
 }
@@ -90,7 +107,7 @@ afterEach(() => {
 describe('patient vitals history', () => {
   it('shows the last hour by default, with the current thresholds, in words too', async () => {
     const { fetch } = renderApp({ path: '/patients/p1', routes: routes() })
-    await screen.findByRole('figure', { name: 'Heart rate' })
+    await chartsShown()
     expect(span(telemetryCalls(fetch)[0])).toBe(60 * 60_000)
     expect(screen.getByRole('button', { name: '1 h' })).toHaveAttribute('aria-pressed', 'true')
     expect(caption('Heart rate')).toHaveTextContent(
@@ -106,7 +123,7 @@ describe('patient vitals history', () => {
     ['7 d', 7 * 24 * 60 * 60_000],
   ])('loads %s when chosen', async (label, ms) => {
     const { fetch } = renderApp({ path: '/patients/p1', routes: routes() })
-    await screen.findByRole('figure', { name: 'Heart rate' })
+    await chartsShown()
     await userEvent.click(screen.getByRole('button', { name: label }))
     await vi.waitFor(() => expect(telemetryCalls(fetch)).toHaveLength(2))
     expect(span(telemetryCalls(fetch)[1])).toBe(ms)
@@ -117,7 +134,7 @@ describe('patient vitals history', () => {
   it('adds live frames to the charts, and marks alerts that arrive', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
     const { live } = renderApp({ path: '/patients/p1', routes: routes() })
-    await screen.findByRole('figure', { name: 'Heart rate' })
+    await chartsShown()
     const socket = live.socket
     socket.open()
     await act(async () => {}) // the token
@@ -154,7 +171,7 @@ describe('patient vitals history', () => {
   it('moves the window on, dropping buckets that have left it', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
     renderApp({ path: '/patients/p1', routes: routes() })
-    await screen.findByRole('figure', { name: 'Heart rate' })
+    await chartsShown()
     await userEvent.click(screen.getByRole('button', { name: '15 min' }), {
       advanceTimers: vi.advanceTimersByTime,
     })
@@ -166,7 +183,7 @@ describe('patient vitals history', () => {
 
   it('says when live updates are paused', async () => {
     const { live } = renderApp({ path: '/patients/p1', routes: routes() })
-    await screen.findByRole('figure', { name: 'Heart rate' })
+    await chartsShown()
     live.socket.open()
     await act(async () => {})
     live.socket.receive({ subscribed: {} })
@@ -220,7 +237,7 @@ describe('patient vitals history', () => {
   it('draws the thresholds and alert markers', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
     const { live } = renderApp({ path: '/patients/p1', routes: routes() })
-    await screen.findByRole('figure', { name: 'Heart rate' })
+    await chartsShown()
     live.socket.open()
     await act(async () => {})
     live.socket.receive({ subscribed: {} })
@@ -287,7 +304,7 @@ describe('patient vitals history', () => {
 
   it('stops the live feed and charts on leaving the page', async () => {
     const { live, unmount } = renderApp({ path: '/patients/p1', routes: routes() })
-    await screen.findByRole('figure', { name: 'Heart rate' })
+    await chartsShown()
     const socket = live.socket
     socket.open()
     unmount()
@@ -297,7 +314,7 @@ describe('patient vitals history', () => {
 
   it('scales the y axis to show the current thresholds as well as the data', async () => {
     renderApp({ path: '/patients/p1', routes: routes() })
-    await screen.findByRole('figure', { name: 'Heart rate' })
+    await chartsShown()
     const range = chart(0).opts.scales!.y!.range as uPlot.Range.Function
     const [min, max] = range(chart(0) as unknown as uPlot, 65, 75, 'y')
     expect(min).toBeLessThan(50)
@@ -315,7 +332,7 @@ describe('patient vitals history', () => {
   it('marks a warning alert in the warning colour', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
     const { live } = renderApp({ path: '/patients/p1', routes: routes() })
-    await screen.findByRole('figure', { name: 'Heart rate' })
+    await chartsShown()
     live.socket.open()
     await act(async () => {})
     live.socket.receive({ subscribed: {} })
@@ -349,7 +366,7 @@ describe('patient vitals history', () => {
 
   it('draws the charts again in dark mode’s colours when it changes', async () => {
     renderApp({ path: '/patients/p1', routes: routes() })
-    await screen.findByRole('figure', { name: 'Heart rate' })
+    await chartsShown()
     const before = FakeUplot.instances.slice()
     document.documentElement.style.setProperty('--accent', '#2dd4bf')
     onTestFinished(() => {
@@ -388,7 +405,7 @@ describe('patient vitals history', () => {
         },
       }),
     })
-    await screen.findByRole('figure', { name: 'Heart rate' })
+    await chartsShown()
     const charts = FakeUplot.instances.slice()
     await outageAndBack(live)
     await vi.waitFor(() => expect(telemetryCalls(fetch)).toHaveLength(2))
@@ -409,7 +426,7 @@ describe('patient vitals history', () => {
           calls++ === 1 ? json({ error: 'busy', message: 'busy' }, 503) : telemetry()(r),
       }),
     })
-    await screen.findByRole('figure', { name: 'Heart rate' })
+    await chartsShown()
     await outageAndBack(live)
     await vi.waitFor(() => expect(telemetryCalls(fetch)).toHaveLength(2))
     expect(
@@ -473,7 +490,7 @@ describe('patient vitals history', () => {
         ...emptyThresholdRoutes('p2', 'ICU'),
       }),
     })
-    await screen.findByRole('figure', { name: 'Heart rate' })
+    await chartsShown()
     const first = live.socket
     first.open()
     await act(async () => {})
@@ -492,7 +509,7 @@ describe('patient vitals history', () => {
 
     await navigate('/patients/p2')
     await screen.findByRole('heading', { name: 'Bo' })
-    await screen.findByRole('figure', { name: 'Heart rate' })
+    await chartsShown()
     expect(first.closedWith).not.toBeNull()
     expect(charts.every((c) => c.destroyed)).toBe(true)
     expect(caption('Heart rate')).toHaveTextContent('No alerts')
