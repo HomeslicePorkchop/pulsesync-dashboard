@@ -48,9 +48,10 @@ export interface LiveFeedOptions {
   /**
    * The patients the server says the subscription covers, and the latest
    * alert of each of their open conditions, which replace any held. Every
-   * event after it is newer.
+   * event after it is newer. `subscription` is the one it answers, as passed
+   * to subscribe(): a newer one may already be on its way.
    */
-  onSubscribed?(patientIds: string[], openAlerts: Alert[]): void
+  onSubscribed?(patientIds: string[], openAlerts: Alert[], subscription: Subscription): void
   createSocket?(url: string): LiveSocket
   random?(): number
 }
@@ -101,6 +102,10 @@ export class LiveFeed {
   private readonly options: LiveFeedOptions
   private socket: LiveSocket | null = null
   private subscription: Subscription = { wards: [], patientIds: [] }
+  /** The subscription the server holds, as last sent on this socket. */
+  private sent: Subscription | null = null
+  /** What each request awaiting a reply on this socket was answered for, oldest first. */
+  private awaiting: Subscription[] = []
   private stopped = true
   /** Whether the current socket's first auth was acknowledged. */
   private authenticated = false
@@ -149,6 +154,8 @@ export class LiveFeed {
     const socket = (this.options.createSocket ?? ((url) => new WebSocket(url)))(this.options.url)
     this.socket = socket
     this.authenticated = false
+    this.sent = null
+    this.awaiting = []
 
     socket.onopen = () => void this.authenticate(socket)
     socket.onmessage = (message) => {
@@ -172,7 +179,9 @@ export class LiveFeed {
           this.sendSubscribe(socket)
           this.options.onStatus('live')
         } else {
-          this.options.onSubscribed?.(e.value.patientIds, e.value.openAlerts)
+          // A reply to a subscribe or a re-auth, in the order they were sent.
+          const answered = this.awaiting.shift() ?? this.sent ?? this.subscription
+          this.options.onSubscribed?.(e.value.patientIds, e.value.openAlerts, answered)
         }
       } else if (e.case !== undefined) {
         this.options.onData(e)
@@ -233,6 +242,8 @@ export class LiveFeed {
       return
     }
     this.send(socket, { case: 'auth', value: { token } })
+    // A re-auth is answered for the subscription the server holds.
+    if (this.authenticated && this.sent) this.awaiting.push(this.sent)
     if (this.authenticated) this.forceRefresh = false // a scheduled refresh went through
     // Re-authenticate before the token expires, or the server closes the
     // connection. The token may be up to 55 minutes old (Firebase hands out
@@ -257,6 +268,8 @@ export class LiveFeed {
 
   private sendSubscribe(socket: LiveSocket) {
     this.send(socket, { case: 'subscribe', value: this.subscription })
+    this.sent = this.subscription
+    this.awaiting.push(this.subscription)
   }
 
   /** Bytes the subscribe message would take, for fitSubscription. */

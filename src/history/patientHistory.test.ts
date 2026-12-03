@@ -36,7 +36,7 @@ describe('PatientHistory', () => {
   it('folds frames that arrived before the history loaded into it', () => {
     const h = new PatientHistory('p1')
     h.addFrame(frame('p1', t0 + 61_000, 80), t0 + 61_000)
-    const s = h.seriesFor(response(t0 + 60_000))
+    const s = h.seriesFor('1h', response(t0 + 60_000), t0)
     expect(s.columns('heart_rate', all)[1]).toEqual([80])
     // And later ones as they come.
     h.addFrame(frame('p1', t0 + 66_000, 90), t0 + 66_000)
@@ -47,29 +47,80 @@ describe('PatientHistory', () => {
     const h = new PatientHistory('p1')
     h.addFrame(frame('p1', t0 + 61_000, 80), t0 + 61_000)
     const r = response(t0 + 60_000)
-    expect(h.seriesFor(r)).toBe(h.seriesFor(r))
-    expect(h.seriesFor(r).columns('heart_rate', all)[1]).toEqual([80])
+    expect(h.seriesFor('1h', r, t0)).toBe(h.seriesFor('1h', r, t0))
+    expect(h.seriesFor('1h', r, t0).columns('heart_rate', all)[1]).toEqual([80])
   })
 
   it('folds buffered frames into a newly chosen range too', () => {
     const h = new PatientHistory('p1')
-    h.seriesFor(response(t0 + 60_000))
+    h.seriesFor('1h', response(t0 + 60_000), t0)
     h.addFrame(frame('p1', t0 + 61_000, 80), t0 + 61_000)
-    expect(h.seriesFor(response(t0 + 60_000)).columns('heart_rate', all)[1]).toEqual([80])
+    expect(h.seriesFor('24h', response(t0 + 60_000), t0).columns('heart_rate', all)[1]).toEqual([
+      80,
+    ])
+  })
+
+  it('reuses a range loaded in the last 5 minutes, kept up to date by live frames', () => {
+    const h = new PatientHistory('p1')
+    h.setLive(true)
+    const r = response(t0 + 60_000)
+    const s = h.seriesFor('1h', r, t0)
+    h.seriesFor('24h', response(t0 + 60_000), t0 + 1_000)
+    // Frames arriving while another range is shown, long after the buffer would keep them.
+    h.addFrame(frame('p1', t0 + 61_000, 80), t0 + 61_000)
+    h.addFrame(frame('p1', t0 + 240_000, 90), t0 + 240_000)
+    expect(h.reusable('1h', t0 + 299_000)).toBe(r)
+    expect(h.seriesFor('1h', r, t0 + 299_000)).toBe(s)
+    // A gap between them, as their buckets are far apart.
+    expect(s.columns('heart_rate', all)[1]).toEqual([80, null, 90])
+    expect(h.reusable('1h', t0 + 300_000)).toBeNull()
+    expect(h.reusable('7d', t0)).toBeNull()
+  })
+
+  it('reuses no range loaded before the live feed may have missed frames', () => {
+    const h = new PatientHistory('p1')
+    h.seriesFor('1h', response(t0 + 60_000), t0)
+    expect(h.reusable('1h', t0)).toBeNull() // not live yet
+    h.setLive(true)
+    expect(h.reusable('1h', t0)).toBeNull()
+    const r = response(t0 + 60_000)
+    h.seriesFor('1h', r, t0)
+    expect(h.reusable('1h', t0)).toBe(r)
+    h.setLive(false)
+    h.setLive(true)
+    expect(h.reusable('1h', t0)).toBeNull()
+    // Loaded again, it's reusable again.
+    const again = response(t0 + 60_000)
+    h.seriesFor('1h', again, t0 + 1_000)
+    expect(h.reusable('1h', t0 + 1_000)).toBe(again)
+  })
+
+  it('drops ranges that won’t be reused, keeping the one shown however old', () => {
+    const h = new PatientHistory('p1')
+    h.setLive(true)
+    const hour = h.seriesFor('1h', response(t0 + 60_000), t0)
+    const day = h.seriesFor('24h', response(t0 + 60_000), t0)
+    h.addFrame(frame('p1', t0 + 61_000, 80), t0 + 300_000)
+    // The hour's 5 minutes are up: it's gone, and gets no more frames.
+    expect(h.reusable('1h', t0 + 300_000)).toBeNull()
+    expect(hour.columns('heart_rate', all)[1]).toEqual([])
+    expect(day.columns('heart_rate', all)[1]).toEqual([80])
+    const again = response(t0 + 60_000)
+    expect(h.seriesFor('1h', again, t0 + 300_000)).not.toBe(hour)
   })
 
   it('keeps only the last two minutes of frames to fold in', () => {
     const h = new PatientHistory('p1')
     h.addFrame(frame('p1', t0 + 61_000, 80), t0 + 61_000)
     h.addFrame(frame('p1', t0 + 300_000, 90), t0 + 300_000)
-    expect(h.seriesFor(response(t0 + 60_000)).columns('heart_rate', all)[1]).toEqual([90])
+    expect(h.seriesFor('1h', response(t0 + 60_000), t0).columns('heart_rate', all)[1]).toEqual([90])
   })
 
   it('ignores other patients’ frames and alerts', () => {
     const h = new PatientHistory('p1')
     h.addFrame(frame('p2', t0 + 61_000, 80), t0 + 61_000)
     h.addAlert(create(AlertSchema, { ...alert('a1', Metric.SPO2), patientId: 'p2' }), t0)
-    expect(h.seriesFor(response(t0 + 60_000)).columns('heart_rate', all)[1]).toEqual([])
+    expect(h.seriesFor('1h', response(t0 + 60_000), t0).columns('heart_rate', all)[1]).toEqual([])
     expect(h.alerts('spo2', all)).toEqual([])
   })
 
@@ -108,8 +159,8 @@ describe('PatientHistory', () => {
     // Fast clock: sent after 60 s, received before it. Lagging: the reverse.
     h.addFrame(frame('p1', t0 + 61_000, 80, t0 + 59_000), t0 + 59_000)
     h.addFrame(frame('p1', t0 + 58_000, 90, t0 + 62_000), t0 + 62_000)
-    expect(h.seriesFor(response(t0 + 60_000)).columns('heart_rate', all)[1]).toEqual([90])
+    expect(h.seriesFor('1h', response(t0 + 60_000), t0).columns('heart_rate', all)[1]).toEqual([90])
     // Loaded again later (as after an outage): the server had both by then.
-    expect(h.seriesFor(response(t0 + 65_000)).columns('heart_rate', all)[1]).toEqual([])
+    expect(h.seriesFor('1h', response(t0 + 65_000), t0).columns('heart_rate', all)[1]).toEqual([])
   })
 })

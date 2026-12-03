@@ -1,6 +1,6 @@
 import { act, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { flushEffects, json, noSocket, renderApp } from '../test/helpers'
+import { emptyHistoryRoutes, flushEffects, json, noSocket, renderApp } from '../test/helpers'
 
 const second = 1000
 const patients = [
@@ -39,7 +39,7 @@ function wait(ms: number) {
   act(() => vi.advanceTimersByTime(ms))
 }
 
-/** Renders a ward's page with a fake clock and completes the live feed's handshake. */
+/** Renders a ward's page with a fake clock and completes the live feed's handshake and subscribe. */
 async function live(options: Parameters<typeof renderApp>[0] = {}) {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
   const app = renderApp({ path: '/wards/ICU', routes, ...options })
@@ -48,6 +48,8 @@ async function live(options: Parameters<typeof renderApp>[0] = {}) {
   socket.open()
   await act(async () => {}) // the token
   socket.receive({ subscribed: {} })
+  // The reply to the subscribe, which the API sends before any event for it.
+  socket.receive({ subscribed: { patientIds: patients.map((p) => p.id) } })
   return { ...app, socket }
 }
 
@@ -248,6 +250,7 @@ describe("a ward's live patients", () => {
     socket.open()
     await act(async () => {})
     socket.receive({ subscribed: {} })
+    socket.receive({ subscribed: { patientIds: ['p1', 'p2'] } })
     socket.receive(frame('p1', { spo2Percent: 82 }))
     socket.receive(criticalSpO2)
     socket.serverClose(1006)
@@ -358,7 +361,7 @@ describe("a ward's live patients", () => {
     expect(socket.closedWith).toBe(1000)
   })
 
-  it("closes one ward's feed and opens the next ward's on moving between them", async () => {
+  it('moves the live connection from one ward to the next', async () => {
     const {
       socket,
       live: feed,
@@ -379,15 +382,69 @@ describe("a ward's live patients", () => {
     })
     navigate('/wards/W2')
     await screen.findByRole('listitem', { name: /^Di:/ })
-    await flushEffects(() => feed.socket !== socket) // the next ward's feed
-    expect(socket.closedWith).toBe(1000)
+    await flushEffects(() => socket.sent.length > 3) // the next ward's subscribe
     expect(screen.queryByRole('listitem', { name: /^Ada:/ })).not.toBeInTheDocument()
-    const next = feed.socket
-    expect(next).not.toBe(socket)
-    next.open()
-    await act(async () => {})
-    next.receive({ subscribed: {} })
-    expect(next.sent[1]).toEqual({ subscribe: { wards: ['W2'] } })
+    expect(feed.sockets).toEqual([socket])
+    expect(socket.closedWith).toBeNull()
+    expect(socket.sent.slice(1)).toEqual([
+      { subscribe: { wards: ['ICU'] } },
+      // Nothing, while the next ward's patients load.
+      { subscribe: {} },
+      { subscribe: { wards: ['W2'] } },
+    ])
+  })
+
+  it('lists the alert of a patient who joined the ward after the page loaded', async () => {
+    const { socket } = await live()
+    socket.receive({ alert: { ...criticalSpO2.alert, alertId: 'n1', patientId: 'p7' } })
+    wait(second)
+    const panel = screen.getByRole('complementary', { name: /Active alerts/ })
+    expect(within(panel).getByRole('link', { name: 'p7' })).toHaveAttribute('href', '/patients/p7')
+  })
+
+  it('keeps one live connection from a ward to a patient and back, with the ward’s alerts', async () => {
+    const {
+      socket,
+      live: feed,
+      navigate,
+    } = await live({
+      routes: {
+        ...routes,
+        'GET /v1/patients/p1': () => json(patients[0]),
+        ...emptyHistoryRoutes('p1', 'ICU'),
+      },
+    })
+    socket.receive({ subscribed: { patientIds: ['p1', 'p2'] } })
+
+    navigate('/patients/p1')
+    // The history section, loaded lazily, on the connection already live.
+    expect(await screen.findByText(/Updating live\./)).toBeInTheDocument()
+    const subscribedTo = (subscribe: object) => () =>
+      JSON.stringify(socket.sent.at(-1)) === JSON.stringify({ subscribe })
+    await flushEffects(subscribedTo({ patientIds: ['p1'] }))
+    expect(socket.sent.at(-1)).toEqual({ subscribe: { patientIds: ['p1'] } })
+    // The server answers each subscribe in turn: the empty one between the pages, then the patient's.
+    socket.receive({ subscribed: {} })
+    socket.receive({ subscribed: { patientIds: ['p1'] } })
+
+    navigate('/wards/ICU')
+    await screen.findByRole('listitem', { name: /^Ada:/ })
+    await flushEffects(subscribedTo({ wards: ['ICU'] }))
+    expect(socket.sent.at(-1)).toEqual({ subscribe: { wards: ['ICU'] } })
+    // An answer to an earlier subscribe isn't the ward's, though its alerts would be.
+    socket.receive({ subscribed: { openAlerts: [criticalSpO2.alert] } })
+    wait(1_000)
+    expect(tile('Ada')).not.toHaveTextContent('Critical')
+    // The alert open meanwhile shows as soon as the ward's reply comes, and later ones as they come.
+    socket.receive({ subscribed: { patientIds: ['p1', 'p2'], openAlerts: [criticalSpO2.alert] } })
+    wait(1_000)
+    expect(tile('Ada')).toHaveTextContent('Critical')
+    expect(tile('Bo')).not.toHaveTextContent('Critical')
+    socket.receive({ alert: { ...criticalSpO2.alert, alertId: 'a2', patientId: 'p2' } })
+    wait(1_000)
+    expect(tile('Bo')).toHaveTextContent('Critical')
+    expect(feed.sockets).toEqual([socket])
+    expect(socket.closedWith).toBeNull()
   })
 })
 
@@ -461,6 +518,7 @@ describe('live patients with no ward', () => {
       .map(([r]) => new URL(r.url))
       .filter((u) => u.pathname === '/v1/patients')
     expect(asked.map((u) => u.search)).toEqual(['?unassigned=true'])
+    socket.receive({ subscribed: { patientIds: ['p3'] } })
     socket.receive(frame('p3', { heartRateBpm: 72 }))
     wait(second)
     expect(tile('Cy')).toHaveTextContent('Normal')

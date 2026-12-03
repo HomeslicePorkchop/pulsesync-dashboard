@@ -12,6 +12,12 @@ import type { AlertMarker } from './VitalChart'
 const bufferMs = 2 * 60_000
 /** Frames buffered at most (several devices at the workers' 20/s cap, for bufferMs). */
 const maxBuffered = 10_000
+/**
+ * How long a range's history is used again without a request. Live frames
+ * keep it up to date meanwhile; the live feed going down (setLive) ends it
+ * sooner. After that it's dropped, unless it's the one shown.
+ */
+const reuseForMs = 5 * 60_000
 /** Alerts kept at most, newest last: a week of renotifications for every rule, with room. */
 const maxAlerts = 1_000
 
@@ -28,30 +34,68 @@ const severities: Partial<Record<Severity, AlertMarker['severity']>> = {
 
 type HistoryResponse = ConstructorParameters<typeof HistorySeries>[0]
 
+interface Loaded {
+  response: HistoryResponse
+  series: HistorySeries
+  loadedAt: number
+  /** Whether frames may have been missed since it loaded. */
+  stale: boolean
+}
+
 /**
- * One patient's charts' data: the history for the chosen range, with live
+ * One patient's charts' data: the history for each range shown, with live
  * frames folded in, and the alerts received since the page opened (the API
  * has no alert history yet). Live frames that arrive before a history loads
- * are buffered, then folded into it.
+ * are buffered, then folded into it. A range loaded recently can be shown
+ * again without a request (`reusable`).
  */
 export class PatientHistory {
   readonly patientId: string
   private readonly buffer: { frame: TelemetryFrame; receivedAt: number }[] = []
-  private current: { response: HistoryResponse; series: HistorySeries } | null = null
+  private readonly loaded = new Map<string, Loaded>()
+  private live = false
+  /** The range last asked for (seriesFor), kept however old. */
+  private shown: string | null = null
   private readonly alertsById = new Map<string, AlertMarker & { metric: VitalKey }>()
 
   constructor(patientId: string) {
     this.patientId = patientId
   }
 
-  /** The series for a loaded history, made once per response, with buffered frames folded in. */
-  seriesFor(response: HistoryResponse): HistorySeries {
-    if (this.current?.response !== response) {
+  /**
+   * The series for a range's loaded history, made once per response, with
+   * buffered frames folded in, and live ones from then on.
+   */
+  seriesFor(rangeId: string, response: HistoryResponse, now: number): HistorySeries {
+    this.shown = rangeId
+    let entry = this.loaded.get(rangeId)
+    if (entry?.response !== response) {
       const series = new HistorySeries(response)
       for (const { frame } of this.buffer) series.addFrame(frame)
-      this.current = { response, series }
+      entry = { response, series, loadedAt: now, stale: !this.live }
+      this.loaded.set(rangeId, entry)
     }
-    return this.current.series
+    return entry.series
+  }
+
+  /** A range's history loaded recently, with no frames missed since, to show without a request. */
+  reusable(rangeId: string, now: number): HistoryResponse | null {
+    const entry = this.loaded.get(rangeId)
+    return entry && this.isReusable(entry, now) ? entry.response : null
+  }
+
+  private isReusable(entry: Loaded, now: number): boolean {
+    return !entry.stale && now - entry.loadedAt < reuseForMs
+  }
+
+  /**
+   * Whether the patient's live frames are arriving: from the reply to their
+   * subscription until the feed goes down. While they aren't, frames may be
+   * missed, so no history loaded until then is reused.
+   */
+  setLive(live: boolean) {
+    this.live = live
+    if (!live) for (const entry of this.loaded.values()) entry.stale = true
   }
 
   addFrame(frame: TelemetryFrame, now: number) {
@@ -63,7 +107,11 @@ export class PatientHistory {
     ) {
       this.buffer.shift()
     }
-    this.current?.series.addFrame(frame)
+    for (const [rangeId, entry] of this.loaded) {
+      // Ranges that won't be shown again go, rather than grow.
+      if (rangeId !== this.shown && !this.isReusable(entry, now)) this.loaded.delete(rangeId)
+      else entry.series.addFrame(frame)
+    }
   }
 
   /**

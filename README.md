@@ -39,24 +39,27 @@ CI runs the format check, lint, type check, tests, build and `npm audit` on ever
 
 ## Layout
 
-| Path                        | Contents                                                                                                                   |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `src/api/`                  | The typed API client (`client.ts`) and `useApi`, a hook that loads data with it                                            |
-| `src/live/`                 | The live feed: the WebSocket client (`LiveFeed.ts`), tile and alert state (`wardState.ts`), and the hook the overview uses |
-| `src/auth/`                 | Firebase Auth sign-in, `AuthProvider`, and `RequireAuth`, which guards the app's routes                                    |
-| `src/layout/`               | The signed-in app's header and navigation                                                                                  |
-| `src/pages/`                | The routes: login, ward overview (`/`), patient detail (`/patients/:id`) and settings (`/settings`)                        |
-| `api/`                      | The backend's OpenAPI spec, copied from a pinned backend commit                                                            |
-| `vendor/pulsesync-schemas/` | The backend's generated Protobuf types for the live feed, copied from a pinned backend commit                              |
+| Path                        | Contents                                                                                                                                                                    |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/api/`                  | The typed API client (`client.ts`) and `useApi`, a hook that loads data with it                                                                                             |
+| `src/live/`                 | The live feed: the WebSocket client (`LiveFeed.ts`), the session's one connection (`LiveSession.ts`), tile and alert state (`wardState.ts`), and the hook the overview uses |
+| `src/auth/`                 | Firebase Auth sign-in, `AuthProvider`, and `RequireAuth`, which guards the app's routes                                                                                     |
+| `src/layout/`               | The signed-in app's header and navigation                                                                                                                                   |
+| `src/pages/`                | The routes: login, ward overview (`/`), patient detail (`/patients/:id`) and settings (`/settings`)                                                                         |
+| `api/`                      | The backend's OpenAPI spec, copied from a pinned backend commit                                                                                                             |
+| `vendor/pulsesync-schemas/` | The backend's generated Protobuf types for the live feed, copied from a pinned backend commit                                                                               |
 
 ## Live data
 
-The ward overview streams each patient's vitals, alerts and device status over the API's live feed (`GET /v1/live`, a WebSocket; see `api/openapi.yaml`). `src/live/LiveFeed.ts`:
+The ward overview streams each patient's vitals, alerts and device status over the API's live feed (`GET /v1/live`, a WebSocket; see `api/openapi.yaml`), and a patient's page their vitals and alerts. `src/live/LiveFeed.ts`:
 
 - **Authenticates** with the user's ID token in its first message (never the URL), and sends a fresh one five minutes before the token runs out. Firebase hands out its cached token until 5 minutes before expiry, so a token can be up to 55 minutes old; the refresh counts from the earlier of its remaining time and its whole lifetime, so a wrong workstation clock can only make it earlier, and never more often than once a minute. If a refresh fails (say, Google's token endpoint is unreachable), the connection stays up and it tries again in 30 s.
 - **Subscribes** to every ward, and to patients without a ward by ID, leaving out what the API would reject: empty names or IDs, ones over 128 bytes of UTF-8 (not characters), more than 20 wards or 500 patients, or a message over 8 KiB. Tiles left out say "Not live" until an event arrives for them.
-- **Reconnects** with exponential backoff (up to 30 s, with jitter) when the connection drops; only a connection that stayed up 30 s resets it, so a failure just after connecting can't retry every second and spend the site's share of Kong's per-IP upgrade limit. After a healthy connection drops (the API restarting, say), the first retry comes at a random point in the next 5 s, so a ward's PCs don't all reconnect at once. Kong allows `API_LIVE_RATE_LIMIT` upgrades per minute per IP (30 by default), shared by every PC behind one address; a site with more PCs than that behind NAT needs a higher limit, or Kong set up to see each client's address (pulsesync-backend#15). Close code 4401 forces a token refresh first. 4403 (not on staff), 4400 (request rejected) and 1009 (message too big) stop it for good, with a message on the page.
+- **Reconnects** with exponential backoff (up to 30 s, with jitter) when the connection drops; only a connection that stayed up 30 s resets it, so a failure just after connecting can't retry every second and spend the site's share of Kong's per-IP upgrade limit. After a healthy connection drops (the API restarting, say), the first retry comes at a random point in the next 5 s, so a ward's PCs don't all reconnect at once. Kong allows `API_LIVE_RATE_LIMIT` upgrades per minute per IP (30 by default), shared by every PC behind one address; a site with more PCs than that behind NAT needs a higher limit, or Kong set up to see each client's address (pulsesync-backend#15). Close code 4401 forces a token refresh first. 4403 (not on staff), 4400 (request rejected) and 1009 (message too big) stop it, with a message on the page: for good after 4403, and after the others until a page with a different subscription opens.
 - **Closes on any sign-out**, explicit or idle, and handles nothing after.
+- **Is shared** by every page in a session (`src/live/LiveSession.ts`): it connects when the first page with live data opens and stays connected until sign-out, so moving between wards and patients opens no new connection against Kong's upgrade limit. It subscribes to what all the open pages want at once (between pages, nothing), and each subscribe reply goes to the pages it was sent for. A page gets events from its own reply on (the API answers a subscribe before any event for it), so the previous page's don't reach it; events don't say which ward they're for, so a page keeps its own patients'.
+
+A patient's page keeps each range of history it has loaded and folds live frames into it, so choosing a range loaded in the last 5 minutes shows it again without a request; after the feed has been down, ranges load afresh. While a newly chosen range loads, the previous one's charts stay on screen, marked as updating.
 
 A tile's state comes from `src/live/wardState.ts`:
 

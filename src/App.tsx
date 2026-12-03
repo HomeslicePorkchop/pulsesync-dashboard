@@ -1,6 +1,7 @@
 import { Route, Routes } from 'react-router'
 import { RequireAuth } from './auth/RequireAuth'
 import { AppLayout } from './layout/AppLayout'
+import { LiveSessionProvider } from './live/LiveSessionProvider'
 import { LoginPage } from './pages/LoginPage'
 import { NotFoundPage } from './pages/NotFoundPage'
 import { PatientDetailPage } from './pages/PatientDetailPage'
@@ -16,7 +17,9 @@ export function App() {
       <Route
         element={
           <RequireAuth>
-            <AppLayout />
+            <LiveSessionProvider>
+              <AppLayout />
+            </LiveSessionProvider>
           </RequireAuth>
         }
       >
