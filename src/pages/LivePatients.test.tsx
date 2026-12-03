@@ -8,15 +8,6 @@ const patients = [
   { id: 'p2', display_name: 'Bo', ward: 'ICU', device_ids: ['d2'] },
   { id: 'p3', display_name: 'Cy', ward: null, device_ids: ['d3'] },
 ]
-const hrCritical = {
-  metric: 'heart_rate',
-  severity: 'critical',
-  min_value: 40,
-  max_value: 150,
-  window_seconds: 0,
-  updated_at: '2026-11-10T00:00:00Z',
-}
-const spo2Critical = { ...hrCritical, metric: 'spo2', min_value: 90, max_value: null }
 const routes = {
   // The ward page asks for the ward's patients; the page for patients with
   // no ward asks for those.
@@ -32,8 +23,6 @@ const routes = {
   'GET /v1/wards/ICU/thresholds': () => json({ thresholds: [] }),
   'GET /v1/wards/ICU/thresholds/changes': () => json({ changes: [] }),
   'GET /v1/thresholds/defaults': () => json({ thresholds: [] }),
-  // Fetched when an alert arrives, for its rule's bounds.
-  'GET /v1/patients/p1/thresholds': () => json({ thresholds: [hrCritical, spo2Critical] }),
 }
 
 /**
@@ -75,6 +64,14 @@ const criticalSpO2 = {
     metric: 'METRIC_SPO2',
     value: 82,
     threshold: 90,
+    severity: 'SEVERITY_CRITICAL',
+  },
+}
+const clearedSpO2 = {
+  alertCleared: {
+    alertId: 'a1',
+    patientId: 'p1',
+    metric: 'METRIC_SPO2',
     severity: 'SEVERITY_CRITICAL',
   },
 }
@@ -147,11 +144,14 @@ describe("a ward's live patients", () => {
     expect(panel).toHaveTextContent('SpO₂ 82 % (below 90 %)')
     expect(within(panel).getByRole('link', { name: 'Ada' })).toHaveAttribute('href', '/patients/p1')
 
-    // Back in range: the tile clears 60 s after the last low reading.
-    for (let i = 0; i < 60; i++) {
+    // Back in range: the alert stays until the server closes its condition.
+    for (let i = 0; i < 90; i++) {
       socket.receive(frame('p1', { spo2Percent: 97 }))
       wait(second)
     }
+    expect(tile('Ada')).toHaveTextContent('Critical')
+    socket.receive(clearedSpO2)
+    wait(second)
     expect(tile('Ada')).toHaveTextContent('Normal')
     expect(panel).toHaveTextContent('No active alerts')
   })
@@ -235,7 +235,7 @@ describe("a ward's live patients", () => {
     expect(tile('Ada')).toHaveTextContent('72 bpm')
   })
 
-  it('keeps a critical alert through an outage, and clears it only after 60 s back in range', async () => {
+  it('keeps alerts through an outage, then takes the reconnect’s open alerts', async () => {
     // Every timer is fake here, including the reconnect delay, so this doesn't
     // depend on real time; the page is waited for with flushEffects.
     vi.useFakeTimers({
@@ -251,46 +251,22 @@ describe("a ward's live patients", () => {
     socket.receive(frame('p1', { spo2Percent: 82 }))
     socket.receive(criticalSpO2)
     socket.serverClose(1006)
-    wait(3 * 60 * second) // a long outage
+    wait(3 * 60 * second) // a long outage, in which SpO2's condition closed and Bo's opened
     expect(tile('Ada')).toHaveTextContent('Critical')
-    // Back: the next socket connects, and the vital is in range again.
     expect(feed.sockets).toHaveLength(2)
     const next = feed.socket
     next.open()
     await act(async () => {})
     next.receive({ subscribed: {} })
-    for (let i = 0; i < 59; i++) {
-      next.receive(frame('p1', { spo2Percent: 97 }))
-      wait(second)
-    }
-    expect(tile('Ada')).toHaveTextContent('Critical')
-    wait(2 * second)
-    expect(tile('Ada')).toHaveTextContent('Normal')
-  })
-
-  it('judges an alert on both bounds of its rule, from the patient’s thresholds', async () => {
-    const { socket, fetch } = await live()
-    socket.receive(frame('p1', { heartRateBpm: 160 }))
-    socket.receive({
-      alert: {
-        alertId: 'hr',
-        patientId: 'p1',
-        metric: 'METRIC_HEART_RATE',
-        value: 160,
-        threshold: 150,
-        severity: 'SEVERITY_CRITICAL',
+    next.receive({
+      subscribed: {
+        patientIds: ['p1', 'p2'],
+        openAlerts: [{ ...criticalSpO2.alert, alertId: 'b1', patientId: 'p2' }],
       },
     })
-    await act(async () => {}) // the thresholds request
-    expect(fetch.mock.calls.map(([r]) => new URL(r.url).pathname)).toContain(
-      '/v1/patients/p1/thresholds',
-    )
-    // Now bradycardic: under the same rule's lower bound (40), so still critical.
-    for (let i = 0; i < 70; i++) {
-      socket.receive(frame('p1', { heartRateBpm: 35 }))
-      wait(second)
-    }
-    expect(tile('Ada')).toHaveTextContent('Critical')
+    wait(second)
+    expect(tile('Ada')).toHaveTextContent('Normal')
+    expect(tile('Bo')).toHaveTextContent('Critical')
   })
 
   it('says when the server refuses the live-data request, and stops trying', async () => {
@@ -326,11 +302,33 @@ describe("a ward's live patients", () => {
     expect(tile('Ada')).toHaveTextContent('Critical')
   })
 
-  it('says alerts from before the page opened can take a while to appear', async () => {
-    await live()
-    expect(screen.getByRole('complementary', { name: /Active alerts/ })).toHaveTextContent(
-      'can take up to 5 minutes to appear',
-    )
+  it('shows alerts already open when the page subscribes, aged from when they were raised', async () => {
+    const { socket } = await live()
+    const raised = new Date(Date.now() - 3 * 60 * second).toISOString()
+    socket.receive({
+      subscribed: {
+        patientIds: ['p1', 'p2'],
+        openAlerts: [
+          { ...criticalSpO2.alert, hops: { detectedAt: raised } },
+          {
+            alertId: 'x1',
+            patientId: 'p2',
+            metric: 'METRIC_DEVICE_CONNECTION',
+            value: 6,
+            threshold: 5,
+            severity: 'SEVERITY_WARNING',
+            hops: { detectedAt: raised },
+          },
+        ],
+      },
+    })
+    wait(second)
+    expect(tile('Ada')).toHaveTextContent('Critical')
+    expect(tile('Bo')).toHaveTextContent('Device disconnected — silent 187 s')
+    const panel = screen.getByRole('complementary', { name: /Active alerts/ })
+    expect(panel).toHaveTextContent('SpO₂ 82 % (below 90 %)')
+    expect(panel).toHaveTextContent('3 min ago')
+    expect(panel).not.toHaveTextContent('can take up to 5 minutes')
   })
 
   it('keeps one connection open under StrictMode', async () => {

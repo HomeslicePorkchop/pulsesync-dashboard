@@ -92,10 +92,7 @@ function PatientsView({ patients, ward, dropped, live }: ViewProps & { live: Liv
         )}
       </div>
       <AlertsPanel
-        alerts={[
-          ...live.state.allAlerts(),
-          ...live.state.disconnectAlerts((id) => byId.get(id)?.device_ids ?? []),
-        ]}
+        alerts={[...live.state.allAlerts(), ...live.state.disconnectAlerts()]}
         byId={byId}
         now={live.now}
       />
@@ -155,7 +152,7 @@ function PatientTile({ patient, live }: { patient: Patient; live: LiveWard }) {
   const notLive =
     live.covered !== null && !live.covered.has(patient.id) && !live.state.seen(patient.id)
   const shown = notLive ? 'waiting' : state
-  const disconnect = live.state.disconnectAlert(patient.id, patient.device_ids)
+  const disconnect = live.state.disconnectAlert(patient.id)
   const name = patient.display_name || patient.id
   const label = notLive ? 'Not live' : stateLabels[shown]
   return (
@@ -208,7 +205,7 @@ function AlertsPanel({
   const sorted = [...alerts].sort(
     (a, b) =>
       Number(b.severity === 'critical') - Number(a.severity === 'critical') ||
-      b.receivedAt - a.receivedAt,
+      b.raisedAt - a.raisedAt,
   )
   return (
     <aside className="alerts-panel" aria-labelledby="alerts-title">
@@ -232,16 +229,12 @@ function AlertsPanel({
                 <div>
                   {a.metric === 'device_connection' ? disconnectText(a, now) : vitalText(a)}
                 </div>
-                <div className="alert-age">{age(now - a.receivedAt)}</div>
+                <div className="alert-age">{age(now - a.raisedAt)}</div>
               </li>
             )
           })}
         </ul>
       )}
-      <p className="hint">
-        Alerts raised before this page opened can take up to 5 minutes to appear: the server sends
-        an alert when it starts and again every 5 minutes while it lasts.
-      </p>
     </aside>
   )
 }
