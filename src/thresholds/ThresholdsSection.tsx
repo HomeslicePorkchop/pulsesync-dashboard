@@ -39,9 +39,11 @@ function checkRules(r: { thresholds?: unknown } | undefined): Threshold[] {
 /**
  * A patient's or a ward's alert rules: the defaults, and the patient's or
  * ward's own settings that replace them, which clinicians can set and reset
- * here after confirming. Every change is audited by the API, and listed
- * under the rules. `onChanged` is called after each saved change, so other
- * parts of the page can refresh.
+ * here after confirming. A change is made only if the rule is still the one
+ * confirmed (the API answers 409 stale_threshold otherwise, and the rules
+ * load again). Every change is audited by the API, and listed under the
+ * rules. `onChanged` is called after each saved change, so other parts of the
+ * page can refresh.
  */
 export function ThresholdsSection({
   scope,
@@ -295,11 +297,17 @@ function editability(
   return { ok: true, note: '' }
 }
 
+// An edit, and its confirmation, keep the rule the form was filled from
+// (`from`): the change is confirmed against those bounds, and the API is told
+// so (expected_*), so a reload while it's open can't change what's being
+// agreed to, or pair the form's other bound with a newer rule. `focus` moves
+// focus to Edit once, when it's next shown.
 type Mode =
   | { kind: 'view'; focus: boolean }
-  | { kind: 'edit'; minText: string; maxText: string; error: string }
+  | { kind: 'edit'; from: Threshold; minText: string; maxText: string; error: string }
   | {
       kind: 'confirm-set'
+      from: Threshold
       minText: string
       maxText: string
       min: number | null
@@ -307,7 +315,7 @@ type Mode =
     }
   // What it restores, as known when the confirmation opened: a reload of the
   // rules below it mustn't change the question being confirmed.
-  | { kind: 'confirm-reset'; fallback: Threshold | null }
+  | { kind: 'confirm-reset'; from: Threshold; fallback: Threshold | null }
 
 function RuleItem({
   scope,
@@ -349,6 +357,7 @@ function RuleItem({
     setSaveError(null)
     setMode({
       kind: 'edit',
+      from: rule,
       minText: rule.min_value === null ? '' : String(rule.min_value),
       maxText: rule.max_value === null ? '' : String(rule.max_value),
       error: '',
@@ -358,15 +367,18 @@ function RuleItem({
   function review(event: FormEvent) {
     event.preventDefault()
     if (mode.kind !== 'edit') return
-    const parsed = parseBounds(rule.metric, mode.minText, mode.maxText)
+    const { from } = mode
+    const parsed = parseBounds(from.metric, mode.minText, mode.maxText)
     if (!parsed.ok) {
       setMode({ ...mode, error: parsed.message })
-    } else if (parsed.min === rule.min_value && parsed.max === rule.max_value) {
-      setMode({ ...mode, error: `That's already in force: alerts ${current}.` })
+    } else if (parsed.min === from.min_value && parsed.max === from.max_value) {
+      const bounds = describeBounds(from.metric, from.min_value, from.max_value)
+      setMode({ ...mode, error: `That's already in force: alerts ${bounds}.` })
     } else {
       setSaveError(null)
       setMode({
         kind: 'confirm-set',
+        from,
         minText: mode.minText,
         maxText: mode.maxText,
         min: parsed.min,
@@ -381,7 +393,21 @@ function RuleItem({
     setSaveError(null)
     const reset = mode.kind === 'confirm-reset'
     const rulePath = { metric: rule.metric, severity: rule.severity }
-    const body = mode.kind === 'confirm-set' ? { min_value: mode.min, max_value: mode.max } : null
+    // The rule as loaded, its updated_at exactly as received: the API keeps
+    // microseconds, which a Date would lose.
+    const { from } = mode
+    const expected = {
+      expected_min: from.min_value,
+      expected_max: from.max_value,
+      expected_updated_at: from.updated_at,
+    }
+    const query = {
+      expected_min: String(from.min_value),
+      expected_max: String(from.max_value),
+      expected_updated_at: from.updated_at,
+    }
+    const body =
+      mode.kind === 'confirm-set' ? { min_value: mode.min, max_value: mode.max, ...expected } : null
     try {
       let reply: Threshold
       if (scope.kind === 'patient') {
@@ -395,7 +421,7 @@ function RuleItem({
             )
           : await unwrap(
               client.DELETE('/v1/patients/{id}/thresholds/{metric}/{severity}', {
-                params: { path },
+                params: { path, query },
               }),
             )
       } else {
@@ -409,7 +435,7 @@ function RuleItem({
             )
           : await unwrap(
               client.DELETE('/v1/wards/{ward}/thresholds/{metric}/{severity}', {
-                params: { path },
+                params: { path, query },
               }),
             )
       }
@@ -427,7 +453,9 @@ function RuleItem({
       setSaveError({ message: failure.message, signOut: failure.signOut })
       if (failure.reload) {
         // The rules shown may not be the ones in force: show those instead,
-        // rather than ask to confirm a change from bounds that aren't.
+        // rather than ask to confirm a change from bounds that aren't. A
+        // change is made again from the rule in force (Edit fills its form
+        // from that), so neither bound carries over from the rule replaced.
         onUncertain()
         setMode({ kind: 'view', focus: true })
       }
@@ -458,6 +486,11 @@ function RuleItem({
             onClick={startEditing}
             aria-label={`Edit ${name}`}
             autoFocus={mode.focus}
+            // Once: a reload re-creates the button, and it mustn't take focus
+            // again, from wherever it has moved to since.
+            onFocus={() => {
+              if (mode.focus) setMode({ kind: 'view', focus: false })
+            }}
           >
             Edit
           </button>
@@ -469,7 +502,7 @@ function RuleItem({
               onClick={() => {
                 onStart()
                 setSaveError(null)
-                setMode({ kind: 'confirm-reset', fallback })
+                setMode({ kind: 'confirm-reset', from: rule, fallback })
               }}
               aria-label={`Reset ${name} to ${defaultName(fallback)}`}
             >
@@ -531,18 +564,18 @@ function RuleItem({
         <div className="confirm">
           <Question>
             {mode.kind === 'confirm-set'
-              ? `Change ${name} from alerting ${current} to alerting ${describeBounds(rule.metric, mode.min, mode.max)}?`
+              ? `Change ${name} from alerting ${describeBounds(rule.metric, mode.from.min_value, mode.from.max_value)} to alerting ${describeBounds(rule.metric, mode.min, mode.max)}?`
               : mode.fallback
                 ? `Reset ${name} to ${defaultName(mode.fallback)}, alerting ${describeBounds(mode.fallback.metric, mode.fallback.min_value, mode.fallback.max_value)}?`
                 : `Reset ${name} to the default?`}{' '}
             It applies within a few seconds.
-            {mode.kind === 'confirm-set' && rule.min_value !== null && mode.min === null && (
+            {mode.kind === 'confirm-set' && mode.from.min_value !== null && mode.min === null && (
               <strong>
                 {' '}
                 It will no longer raise a {rule.severity} alert on low {noun}.
               </strong>
             )}
-            {mode.kind === 'confirm-set' && rule.max_value !== null && mode.max === null && (
+            {mode.kind === 'confirm-set' && mode.from.max_value !== null && mode.max === null && (
               <strong>
                 {' '}
                 It will no longer raise a {rule.severity} alert on high {noun}.
@@ -578,7 +611,13 @@ function RuleItem({
               setSaveError(null)
               setMode(
                 mode.kind === 'confirm-set'
-                  ? { kind: 'edit', minText: mode.minText, maxText: mode.maxText, error: '' }
+                  ? {
+                      kind: 'edit',
+                      from: mode.from,
+                      minText: mode.minText,
+                      maxText: mode.maxText,
+                      error: '',
+                    }
                   : { kind: 'view', focus: true },
               )
             }}
@@ -680,6 +719,8 @@ function describeSaveError(
         // From the gateway: the API may have saved the change before it gave up.
         return { message: uncertain, reload: true, signOut: false }
       case 409:
+        // stale_threshold: the rule changed since it was loaded. no_default:
+        // the default rule it depends on did.
         return {
           message: `The server said: ${err.message}. The rules in force are shown again.`,
           reload: true,

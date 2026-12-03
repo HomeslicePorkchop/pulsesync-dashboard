@@ -24,7 +24,10 @@ export const severityOrder: Severity[] = ['critical', 'warning']
 
 const isBound = (v: unknown) => v === null || (typeof v === 'number' && Number.isFinite(v))
 
-/** Whether a reply's rule is one this page can show: a known metric and severity, and usable bounds. */
+/**
+ * Whether a reply's rule is one this page can show and change: a known metric
+ * and severity, usable bounds, and the updated_at a change is conditional on.
+ */
 export function isRule(t: unknown): t is Threshold {
   if (typeof t !== 'object' || t === null) return false
   const r = t as Record<string, unknown>
@@ -34,7 +37,8 @@ export function isRule(t: unknown): t is Threshold {
     severityOrder.includes(r.severity as Severity) &&
     isBound(r.min_value) &&
     isBound(r.max_value) &&
-    typeof r.window_seconds === 'number'
+    typeof r.window_seconds === 'number' &&
+    typeof r.updated_at === 'string'
   )
 }
 
