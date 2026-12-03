@@ -66,6 +66,11 @@ export class PatientHistory {
     this.current?.series.addFrame(frame)
   }
 
+  /**
+   * Disconnect alerts (METRIC_DEVICE_CONNECTION) are left out on purpose: the
+   * charts are per vital, with no timeline to mark them on, and the ward
+   * overview shows them.
+   */
   addAlert(alert: Alert, now: number) {
     const metric = metricKeys[alert.metric]
     const severity = severities[alert.severity]

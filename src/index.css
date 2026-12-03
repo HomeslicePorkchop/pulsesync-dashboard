@@ -344,6 +344,12 @@ label {
   color: var(--offline);
 }
 
+.tile-note {
+  margin: 0.25rem 0 0;
+  font-size: 0.8rem;
+  color: var(--warning);
+}
+
 .tile-vitals {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

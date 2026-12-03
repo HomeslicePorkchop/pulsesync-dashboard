@@ -173,12 +173,22 @@ export interface paths {
      *     (404 otherwise). Both bounds are required (null for none), and must
      *     be plausible for the metric, as for a patient override. The change is
      *     audited, and the stream workers apply it within about a second.
+     *     The edit can be made conditional on the rule in force being the one
+     *     the client loaded (`expected_min` and `expected_max` together, and/or
+     *     `expected_updated_at`, from the rule as `GET` returned it). If it has
+     *     changed since, the reply is 409 `stale_threshold` and nothing changes.
+     *     Without them the edit is unconditional; they'll become required once
+     *     the dashboard sends them.
      */
     put: operations['setWardThreshold']
     post?: never
     /**
      * Remove a ward's default for a rule (clinicians only)
-     * @description The global default applies to the ward's patients again. The change is audited.
+     * @description The global default applies to the ward's patients again. The change
+     *     is audited.
+     *     The same expected values as a `PUT`'s make it conditional on the rule
+     *     being reset still being the one the client loaded, as query
+     *     parameters (`null` for no bound): otherwise 409 `stale_threshold`.
      */
     delete: operations['resetWardThreshold']
     options?: never
@@ -325,6 +335,12 @@ export interface paths {
      *     Bounds are exclusive and must be plausible for the metric (heart rate
      *     0–300 bpm, SpO2 0–100 %, temperature 25–45 °C). The change is
      *     audited, and the stream workers apply it within about a second.
+     *     The edit can be made conditional on the rule in force being the one
+     *     the client loaded (`expected_min` and `expected_max` together, and/or
+     *     `expected_updated_at`, from the rule as `GET` returned it). If it has
+     *     changed since, the reply is 409 `stale_threshold` and nothing changes.
+     *     Without them the edit is unconditional; they'll become required once
+     *     the dashboard sends them.
      */
     put: operations['setPatientThreshold']
     post?: never
@@ -332,6 +348,9 @@ export interface paths {
      * Remove a patient's override (clinicians only)
      * @description Their ward's default for the rule applies again if it has one,
      *     otherwise the global default. The change is audited.
+     *     The same expected values as a `PUT`'s make it conditional on the rule
+     *     being reset still being the one the client loaded, as query
+     *     parameters (`null` for no bound): otherwise 409 `stale_threshold`.
      */
     delete: operations['resetPatientThreshold']
     options?: never
@@ -430,7 +449,7 @@ export type webhooks = Record<string, never>
 export interface components {
   schemas: {
     Error: {
-      /** @description A stable code, e.g. unauthenticated, forbidden, not_found, invalid_threshold, invalid_range, invalid_token_registration, invalid_follows, unknown_follows, invalid_receipts, internal, unavailable, busy */
+      /** @description A stable code, e.g. unauthenticated, forbidden, not_found, invalid_threshold, stale_threshold, no_default, invalid_range, invalid_token_registration, invalid_follows, unknown_follows, invalid_receipts, internal, unavailable, busy */
       error: string
       /** @description For people; may change */
       message: string
@@ -628,6 +647,12 @@ export interface components {
     Ward: string
     Metric: components['schemas']['Metric']
     Severity: components['schemas']['Severity']
+    /** @description The rule's `min_value` as the client loaded it, or `null`; given with `expected_max` */
+    ExpectedMin: string
+    /** @description The rule's `max_value` as the client loaded it, or `null`; given with `expected_min` */
+    ExpectedMax: string
+    /** @description The rule's `updated_at` as the client loaded it, sent back unchanged and percent-encoded, so a `+` in its offset is sent as `%2B` */
+    ExpectedUpdatedAt: string
   }
   requestBodies: never
   headers: never
@@ -944,7 +969,9 @@ export interface operations {
         /**
          * @example {
          *       "min_value": 92,
-         *       "max_value": null
+         *       "max_value": null,
+         *       "expected_min": 90,
+         *       "expected_max": null
          *     }
          */
         'application/json': {
@@ -952,6 +979,15 @@ export interface operations {
           min_value: number | null
           /** @description Alert above this */
           max_value: number | null
+          /** @description The rule's `min_value` as the client loaded it; given with `expected_max` */
+          expected_min?: number | null
+          /** @description The rule's `max_value` as the client loaded it; given with `expected_min` */
+          expected_max?: number | null
+          /**
+           * Format: date-time
+           * @description The rule's `updated_at` as the client loaded it, sent back unchanged
+           */
+          expected_updated_at?: string
         }
       }
     }
@@ -969,7 +1005,11 @@ export interface operations {
       401: components['responses']['Unauthenticated']
       403: components['responses']['Forbidden']
       404: components['responses']['NotFound']
-      /** @description There isn't exactly one global default rule for this metric and severity */
+      /**
+       * @description `no_default`: there isn't exactly one global default rule for this
+       *     metric and severity. `stale_threshold`: the rule in force isn't
+       *     the one expected; `message` says what it is now.
+       */
       409: {
         headers: {
           [name: string]: unknown
@@ -985,7 +1025,14 @@ export interface operations {
   }
   resetWardThreshold: {
     parameters: {
-      query?: never
+      query?: {
+        /** @description The rule's `min_value` as the client loaded it, or `null`; given with `expected_max` */
+        expected_min?: components['parameters']['ExpectedMin']
+        /** @description The rule's `max_value` as the client loaded it, or `null`; given with `expected_min` */
+        expected_max?: components['parameters']['ExpectedMax']
+        /** @description The rule's `updated_at` as the client loaded it, sent back unchanged and percent-encoded, so a `+` in its offset is sent as `%2B` */
+        expected_updated_at?: components['parameters']['ExpectedUpdatedAt']
+      }
       header?: never
       path: {
         /** @description A ward name, as `GET /v1/wards` lists them (URL-encoded); at most 128 bytes */
@@ -1006,10 +1053,15 @@ export interface operations {
           'application/json': components['schemas']['Threshold']
         }
       }
+      400: components['responses']['BadRequest']
       401: components['responses']['Unauthenticated']
       403: components['responses']['Forbidden']
       404: components['responses']['NotFound']
-      /** @description There isn't exactly one global default rule for this metric and severity */
+      /**
+       * @description `no_default`: there isn't exactly one global default rule for this
+       *     metric and severity. `stale_threshold`: the rule in force isn't
+       *     the one expected; `message` says what it is now.
+       */
       409: {
         headers: {
           [name: string]: unknown
@@ -1217,7 +1269,9 @@ export interface operations {
         /**
          * @example {
          *       "min_value": 92,
-         *       "max_value": null
+         *       "max_value": null,
+         *       "expected_min": 90,
+         *       "expected_max": null
          *     }
          */
         'application/json': {
@@ -1225,6 +1279,15 @@ export interface operations {
           min_value: number | null
           /** @description Alert above this */
           max_value: number | null
+          /** @description The rule's `min_value` as the client loaded it; given with `expected_max` */
+          expected_min?: number | null
+          /** @description The rule's `max_value` as the client loaded it; given with `expected_min` */
+          expected_max?: number | null
+          /**
+           * Format: date-time
+           * @description The rule's `updated_at` as the client loaded it, sent back unchanged
+           */
+          expected_updated_at?: string
         }
       }
     }
@@ -1242,7 +1305,11 @@ export interface operations {
       401: components['responses']['Unauthenticated']
       403: components['responses']['Forbidden']
       404: components['responses']['NotFound']
-      /** @description There isn't exactly one default rule for this metric and severity */
+      /**
+       * @description `no_default`: there isn't exactly one default rule for this metric
+       *     and severity. `stale_threshold`: the rule in force isn't the one
+       *     expected; `message` says what it is now.
+       */
       409: {
         headers: {
           [name: string]: unknown
@@ -1258,7 +1325,14 @@ export interface operations {
   }
   resetPatientThreshold: {
     parameters: {
-      query?: never
+      query?: {
+        /** @description The rule's `min_value` as the client loaded it, or `null`; given with `expected_max` */
+        expected_min?: components['parameters']['ExpectedMin']
+        /** @description The rule's `max_value` as the client loaded it, or `null`; given with `expected_min` */
+        expected_max?: components['parameters']['ExpectedMax']
+        /** @description The rule's `updated_at` as the client loaded it, sent back unchanged and percent-encoded, so a `+` in its offset is sent as `%2B` */
+        expected_updated_at?: components['parameters']['ExpectedUpdatedAt']
+      }
       header?: never
       path: {
         id: components['parameters']['PatientID']
@@ -1278,10 +1352,15 @@ export interface operations {
           'application/json': components['schemas']['Threshold']
         }
       }
+      400: components['responses']['BadRequest']
       401: components['responses']['Unauthenticated']
       403: components['responses']['Forbidden']
       404: components['responses']['NotFound']
-      /** @description There isn't exactly one default rule for this metric and severity */
+      /**
+       * @description `no_default`: there isn't exactly one default rule for this metric
+       *     and severity. `stale_threshold`: the rule in force isn't the one
+       *     expected; `message` says what it is now.
+       */
       409: {
         headers: {
           [name: string]: unknown
