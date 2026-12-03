@@ -63,8 +63,16 @@ describe('LiveFeed', () => {
     t.last().receive({ subscribed: {} })
     expect(t.last().sent[1]).toEqual({ subscribe: { wards: ['ICU'], patientIds: ['p9'] } })
     expect(t.statuses).toEqual(['connecting', 'live'])
-    t.last().receive({ subscribed: { patientIds: ['p1', 'p9'] } })
-    expect(t.onSubscribed).toHaveBeenCalledWith(['p1', 'p9'])
+    t.last().receive({
+      subscribed: {
+        patientIds: ['p1', 'p9'],
+        openAlerts: [{ alertId: 'a1', patientId: 'p1', metric: 'METRIC_SPO2', value: 85 }],
+      },
+    })
+    expect(t.onSubscribed).toHaveBeenCalledWith(
+      ['p1', 'p9'],
+      [expect.objectContaining({ alertId: 'a1', patientId: 'p1', value: 85 })],
+    )
   })
 
   it('passes on telemetry, alerts and device status, and ignores what it can’t read', async () => {
@@ -248,6 +256,27 @@ describe('LiveFeed', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(t.getToken).toHaveBeenLastCalledWith(true)
     expect(t.last().sent.filter((m) => 'auth' in (m as object))).toHaveLength(2)
+  })
+
+  it('passes on the reply to a refreshed token, with its open alerts', async () => {
+    const iat = Date.now() / 1000
+    const t = setup(jwt({ iat, exp: iat + 3600 }))
+    t.feed.start()
+    await connect(t)
+    t.last().receive({ subscribed: { patientIds: ['p1'] } })
+    await vi.advanceTimersByTimeAsync(55 * minute)
+    // The server answers a fresh auth with the current subscription's state.
+    t.last().receive({
+      subscribed: {
+        patientIds: ['p1'],
+        openAlerts: [{ alertId: 'a2', patientId: 'p1', metric: 'METRIC_SPO2', value: 84 }],
+      },
+    })
+    expect(t.onSubscribed).toHaveBeenCalledTimes(2)
+    expect(t.onSubscribed).toHaveBeenLastCalledWith(
+      ['p1'],
+      [expect.objectContaining({ alertId: 'a2', patientId: 'p1' })],
+    )
   })
 
   it('refreshes an old cached token before it runs out', async () => {

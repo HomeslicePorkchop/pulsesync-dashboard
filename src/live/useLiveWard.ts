@@ -1,9 +1,6 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import { useApiClient } from '../api/ApiContext'
-import { unwrap } from '../api/client'
+import { useEffect, useEffectEvent, useState } from 'react'
 import type { LiveStatus, Subscription } from './LiveFeed'
 import { useCreateFeed } from './LiveContext'
-import { RulesLoader } from './rulesLoader'
 import { WardState } from './wardState'
 
 /** How often the tiles re-render: batches a busy ward's frames, and moves time-based states on. */
@@ -27,14 +24,11 @@ export interface LiveWard {
  * unmount, which includes every sign-out: RequireAuth unmounts the page.
  * `key` must change whenever `subscription` does.
  *
- * Alerts only clear while the feed is up, and their clear clocks restart when
- * it reconnects (see WardState.resume). When an alert arrives for a patient
- * whose rules aren't loaded or don't match it, their thresholds are fetched
- * (see RulesLoader), so an alert's rule is judged on both its bounds.
+ * Each subscribe reply's open alerts replace the alerts held, so a
+ * reconnect corrects any alert or clear missed while the feed was down.
  */
 export function useLiveWard(key: string, subscription: Subscription): LiveWard {
   const createFeed = useCreateFeed()
-  const client = useApiClient()
   const [state] = useState(() => new WardState())
   const [status, setStatus] = useState<LiveStatus>('connecting')
   const [liveSince, setLiveSince] = useState<number | null>(null)
@@ -42,51 +36,29 @@ export function useLiveWard(key: string, subscription: Subscription): LiveWard {
   const [covered, setCovered] = useState<Set<string> | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const currentSubscription = useEffectEvent(() => subscription)
-  const live = useRef(false)
 
   useEffect(() => {
-    const rules = new RulesLoader(
-      (id) =>
-        unwrap(client.GET('/v1/patients/{id}/thresholds', { params: { path: { id } } })).then(
-          (r) => r.thresholds,
-        ),
-      (id, thresholds, requestedAt) => state.setRules(id, thresholds, requestedAt),
-    )
     const feed = createFeed({
-      onData: (data) => {
-        state.apply(data, Date.now())
-        // Without the rule's bounds, an alert is judged on the side it crossed.
-        if (data.case === 'alert' && state.needsRules(data.value.patientId)) {
-          rules.request(data.value.patientId)
-        }
-      },
+      onData: (data) => state.apply(data, Date.now()),
       onStatus: (next) => {
-        const t = Date.now()
-        live.current = next === 'live'
-        if (next === 'live') {
-          state.resume(t)
-          setWasLive(true)
-        }
+        if (next === 'live') setWasLive(true)
         setStatus(next)
-        setLiveSince(next === 'live' ? t : null)
+        setLiveSince(next === 'live' ? Date.now() : null)
         if (next !== 'live') setCovered(null)
       },
-      onSubscribed: (patientIds) => setCovered(new Set(patientIds)),
+      onSubscribed: (patientIds, openAlerts) => {
+        state.replaceAlerts(openAlerts, Date.now())
+        setCovered(new Set(patientIds))
+      },
     })
     feed.subscribe(currentSubscription())
     feed.start()
-    const tick = setInterval(() => {
-      const t = Date.now()
-      // While the feed is down nothing can show a vital back in range.
-      if (live.current) state.expire(t)
-      setNow(t)
-    }, renderEveryMs)
+    const tick = setInterval(() => setNow(Date.now()), renderEveryMs)
     return () => {
       clearInterval(tick)
       feed.stop()
-      rules.stop()
     }
-  }, [createFeed, client, state, key])
+  }, [createFeed, state, key])
 
   return { state, status, liveSince, wasLive, covered, now }
 }

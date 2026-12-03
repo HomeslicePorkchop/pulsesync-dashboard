@@ -1,4 +1,5 @@
 import { create, fromJsonString, toJsonString, type MessageInitShape } from '@bufbuild/protobuf'
+import type { Alert } from '@pulsesync/schemas/pulsesync/v1/alert_pb'
 import {
   LiveEventSchema,
   LiveRequestSchema,
@@ -44,8 +45,12 @@ export interface LiveFeedOptions {
   getToken(forceRefresh?: boolean): Promise<string | null>
   onData(data: LiveData): void
   onStatus(status: LiveStatus): void
-  /** The patients the server says the subscription covers. */
-  onSubscribed?(patientIds: string[]): void
+  /**
+   * The patients the server says the subscription covers, and the latest
+   * alert of each of their open conditions, which replace any held. Every
+   * event after it is newer.
+   */
+  onSubscribed?(patientIds: string[], openAlerts: Alert[]): void
   createSocket?(url: string): LiveSocket
   random?(): number
 }
@@ -167,7 +172,7 @@ export class LiveFeed {
           this.sendSubscribe(socket)
           this.options.onStatus('live')
         } else {
-          this.options.onSubscribed?.(e.value.patientIds)
+          this.options.onSubscribed?.(e.value.patientIds, e.value.openAlerts)
         }
       } else if (e.case !== undefined) {
         this.options.onData(e)
