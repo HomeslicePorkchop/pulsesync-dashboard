@@ -1,6 +1,6 @@
 import { durationMs, timestampMs } from '@bufbuild/protobuf/wkt'
 import { Metric, Severity, type Alert } from '@pulsesync/schemas/pulsesync/v1/alert_pb'
-import { DeviceState } from '@pulsesync/schemas/pulsesync/v1/device_status_pb'
+import { DeviceState, type DeviceStatus } from '@pulsesync/schemas/pulsesync/v1/device_status_pb'
 import type { TelemetryFrame } from '@pulsesync/schemas/pulsesync/v1/telemetry_pb'
 import type { Schemas } from '../api/client'
 import type { LiveData } from './LiveFeed'
@@ -13,9 +13,9 @@ import type { LiveData } from './LiveFeed'
  */
 export const ALERT_CLEAR_AFTER_MS = 60_000
 /**
- * A patient with no frame for this long counts as disconnected, until the
- * heartbeat detector (pulsesync-backend#13) sends device status itself; its
- * spec flags a device within 10 s.
+ * A patient with no frame for this long counts as disconnected, even without
+ * a status from the heartbeat detector (pulsesync-backend#13), which flags a
+ * device within 10 s: a status can be missed in a reconnect gap.
  */
 export const STALE_AFTER_MS = 10_000
 /**
@@ -69,6 +69,54 @@ export interface ActiveAlert {
   bounds: { min: number | null; max: number | null } | null
 }
 
+/**
+ * A patient's device has stopped sending: the heartbeat detector's alert
+ * (METRIC_DEVICE_CONNECTION), kept apart from the vital-sign conditions, as
+ * it has no vital to observe. It ends with its AlertCleared, or once the
+ * patient's devices are back (see disconnectAlert).
+ */
+export interface DisconnectAlert {
+  id: string
+  patientId: string
+  metric: 'device_connection'
+  severity: 'warning' | 'critical'
+  /**
+   * How long the device had been silent when the alert was raised; null if
+   * the alert's value isn't a number of seconds (protojson accepts "NaN" and
+   * "Infinity").
+   */
+  silentSeconds: number | null
+  /**
+   * When the silent device's last frame was ingested (ingest's clock), if the
+   * alert says. The heartbeat detector always does; without it, only the
+   * alert's AlertCleared ends it.
+   */
+  silentSince: number | null
+  /** When this client received it. */
+  receivedAt: number
+}
+
+/**
+ * Seconds the alert's device has been silent by `now`, counting on from the
+ * alert, rounded as the push text is; null if the alert didn't say.
+ */
+export function silentFor(alert: DisconnectAlert, now: number): number | null {
+  if (alert.silentSeconds === null) return null
+  return Math.round(alert.silentSeconds + Math.max(0, now - alert.receivedAt) / 1000)
+}
+
+interface Device {
+  /** The status kept under the ordering rule (see applyStatus), if any has arrived. */
+  status: { state: DeviceState; lastSeenAt: number } | null
+  /**
+   * Whether a frame has shown the device back since a DISCONNECTED status,
+   * so a repeat of that status (same last_seen_at) doesn't flag it again.
+   */
+  backByFrame: boolean
+  /** When the device's newest frame was ingested (ingest's clock). */
+  lastIngestedAt: number | null
+}
+
 interface Frame extends Vitals {
   /** Ingest's clock, which the workers order windows by. */
   ingestedAt: number
@@ -80,6 +128,8 @@ interface PatientLive {
   /** When this client last received a frame, by its own clock. */
   lastFrameAt: number | null
   alerts: Map<string, ActiveAlert>
+  /** One per patient, as in the workers: another device's silence replaces it. */
+  disconnect: DisconnectAlert | null
 }
 
 const metricKeys: Partial<Record<Metric, VitalKey>> = {
@@ -100,7 +150,7 @@ const severities: Partial<Record<Severity, ActiveAlert['severity']>> = {
  */
 export class WardState {
   private readonly patients = new Map<string, PatientLive>()
-  private readonly deviceStates = new Map<string, DeviceState>()
+  private readonly devices = new Map<string, Device>()
   /**
    * Since when frames have arrived without a gap (the feed's last reconnect),
    * by this client's clock. Window averages over a gap are this client's
@@ -117,15 +167,59 @@ export class WardState {
         this.applyAlert(data.value, now)
         break
       case 'deviceStatus':
-        this.deviceStates.set(data.value.deviceId, data.value.state)
+        this.applyStatus(data.value)
         break
+      case 'alertCleared': {
+        // Only disconnect alerts: vital-sign alerts still clear by the
+        // workers' rule, mirrored here (see expire).
+        const p = this.patients.get(data.value.patientId)
+        if (p?.disconnect?.id === data.value.alertId) p.disconnect = null
+        break
+      }
     }
+  }
+
+  private device(id: string): Device {
+    let d = this.devices.get(id)
+    if (!d) {
+      d = { status: null, backByFrame: false, lastIngestedAt: null }
+      this.devices.set(id, d)
+    }
+    return d
+  }
+
+  /**
+   * Keeps the device's status with the latest last_seen_at, and on a tie the
+   * DISCONNECTED one: statuses can arrive out of order or more than once
+   * (device_status.proto). A tied DISCONNECTED after a frame brought the
+   * device back is a repeat, not a new silence (that would follow an ONLINE
+   * with a later last_seen_at), so it's ignored.
+   */
+  private applyStatus(status: DeviceStatus) {
+    const lastSeenAt = status.lastSeenAt ? timestampMs(status.lastSeenAt) : 0
+    const d = this.device(status.deviceId)
+    const kept = d.status
+    if (
+      kept === null ||
+      lastSeenAt > kept.lastSeenAt ||
+      (lastSeenAt === kept.lastSeenAt &&
+        status.state === DeviceState.DISCONNECTED &&
+        kept.state !== DeviceState.DISCONNECTED)
+    ) {
+      d.status = { state: status.state, lastSeenAt }
+      d.backByFrame = false
+    }
+  }
+
+  private disconnected(deviceId: string): boolean {
+    const d = this.devices.get(deviceId)
+    return d?.status?.state === DeviceState.DISCONNECTED && !d.backByFrame
   }
 
   private patient(id: string): PatientLive {
     let p = this.patients.get(id)
     if (!p) {
-      p = { frames: [], latest: null, lastFrameAt: null, alerts: new Map() }
+      p = { frames: [], latest: null, lastFrameAt: null, alerts: new Map(), disconnect: null }
       this.patients.set(id, p)
     }
     return p
@@ -142,10 +236,20 @@ export class WardState {
     p.latest = vitals
     p.lastFrameAt = now
     // A frame from a device means it's connected, whatever an earlier status
-    // said (one saying it's back may have been missed in a reconnect gap).
-    if (this.deviceStates.get(frame.deviceId) === DeviceState.DISCONNECTED) {
-      this.deviceStates.delete(frame.deviceId)
+    // said (one saying it's back may have been missed in a reconnect gap),
+    // unless it's from no later than that status's last_seen_at: the device's
+    // last frame can reach the feed after the status flagging its silence.
+    // last_seen_at is capped at the worker's clock, so if ingest's clock runs
+    // ahead a late last frame can still pass; the tile then falls back to
+    // STALE_AFTER_MS without frames.
+    const d = this.device(frame.deviceId)
+    if (
+      d.status?.state === DeviceState.DISCONNECTED &&
+      (!frame.ingestedAt || ingestedAt > d.status.lastSeenAt)
+    ) {
+      d.backByFrame = true
     }
+    if (frame.ingestedAt) d.lastIngestedAt = Math.max(d.lastIngestedAt ?? ingestedAt, ingestedAt)
     p.frames.push({ ...vitals, ingestedAt })
     const keep = Math.max(minKeepMs, ...[...p.alerts.values()].map((a) => a.windowMs))
     const first = p.frames.findIndex((f) => f.ingestedAt >= ingestedAt - keep)
@@ -173,9 +277,26 @@ export class WardState {
   }
 
   private applyAlert(alert: Alert, now: number) {
-    const metric = metricKeys[alert.metric]
     const severity = severities[alert.severity]
-    if (!metric || !severity) return
+    if (!severity) return
+    if (alert.metric === Metric.DEVICE_CONNECTION) {
+      // A renotification replaces the earlier alert.
+      this.patient(alert.patientId).disconnect = {
+        id: alert.alertId,
+        patientId: alert.patientId,
+        metric: 'device_connection',
+        severity,
+        // A bad value mustn't break the tile, or pass for a fresh silence.
+        silentSeconds: Number.isFinite(alert.value)
+          ? Math.min(Math.max(alert.value, 0), 1e9)
+          : null,
+        silentSince: alert.hops?.ingestedAt ? timestampMs(alert.hops.ingestedAt) : null,
+        receivedAt: now,
+      }
+      return
+    }
+    const metric = metricKeys[alert.metric]
+    if (!metric) return
     const windowMs = alert.window ? durationMs(alert.window) : 0
     const p = this.patient(alert.patientId)
     // One condition per metric, severity and window, as in the workers; a
@@ -246,7 +367,7 @@ export class WardState {
   /** Whether any event has arrived for the patient, so the feed covers them. */
   seen(patientId: string): boolean {
     const p = this.patients.get(patientId)
-    return p !== undefined && (p.lastFrameAt !== null || p.alerts.size > 0)
+    return p !== undefined && (p.lastFrameAt !== null || p.alerts.size > 0 || p.disconnect !== null)
   }
 
   /** Drops alerts whose vital has been back in range for ALERT_CLEAR_AFTER_MS. */
@@ -271,6 +392,36 @@ export class WardState {
   }
 
   /**
+   * The patient's disconnect alert, unless none of their devices is
+   * disconnected and each that has sent a frame has sent one since the
+   * silence it's about began: they're back, though its AlertCleared hasn't
+   * arrived (it may have been missed in a gap). The silent device's own late
+   * last frame was ingested at that moment, so it doesn't count. A device this
+   * client has never seen send doesn't hold the alert up; the alert doesn't
+   * say which device it's about, so if that's the silent one, a sibling's
+   * frames can hide it. A device disconnected since then (its status's
+   * last_seen_at is later) has gone silent again: that silence comes with its
+   * own alert, and doesn't bring this one, with its out-of-date count, back.
+   */
+  disconnectAlert(patientId: string, deviceIds: string[]): DisconnectAlert | null {
+    const alert = this.patients.get(patientId)?.disconnect ?? null
+    if (alert === null || alert.silentSince === null) return alert
+    const since = alert.silentSince
+    const sent = deviceIds.flatMap((id) => this.devices.get(id)?.lastIngestedAt ?? [])
+    const stillSilent = (id: string) =>
+      this.disconnected(id) && this.devices.get(id)!.status!.lastSeenAt <= since
+    const back = !deviceIds.some(stillSilent) && sent.length > 0 && sent.every((at) => at > since)
+    return back ? null : alert
+  }
+
+  /** Every patient's shown disconnect alert, given each patient's devices. */
+  disconnectAlerts(deviceIdsOf: (patientId: string) => string[]): DisconnectAlert[] {
+    return [...this.patients.keys()].flatMap(
+      (id) => this.disconnectAlert(id, deviceIdsOf(id)) ?? [],
+    )
+  }
+
+  /**
    * A patient's tile state. `liveSince` is when the feed (re)connected, or
    * null while it's down: frames stop then because of our connection, not the
    * patient's devices, so nobody is marked disconnected for it, and once the
@@ -284,12 +435,14 @@ export class WardState {
     liveSince: number | null,
     wasLive = false,
   ): TileState {
-    const alerts = this.alerts(patientId)
+    const alerts: { severity: ActiveAlert['severity'] }[] = this.alerts(patientId)
+    const disconnect = this.disconnectAlert(patientId, deviceIds)
+    if (disconnect) alerts.push(disconnect)
     if (alerts.some((a) => a.severity === 'critical')) return 'critical'
     if (alerts.some((a) => a.severity === 'warning')) return 'warning'
     if (liveSince === null && wasLive) return 'stale'
     if (deviceIds.length === 0) return 'no-device'
-    if (deviceIds.some((id) => this.deviceStates.get(id) === DeviceState.DISCONNECTED)) {
+    if (deviceIds.some((id) => this.disconnected(id))) {
       return 'disconnected'
     }
     const lastFrameAt = this.patients.get(patientId)?.lastFrameAt ?? null

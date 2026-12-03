@@ -156,6 +156,65 @@ describe("a ward's live patients", () => {
     expect(panel).toHaveTextContent('No active alerts')
   })
 
+  it('shows a device disconnect alert on the tile and under active alerts until it clears', async () => {
+    const { socket } = await live()
+    socket.receive(frame('p1', { heartRateBpm: 72 }))
+    const lastFrameAt = new Date().toISOString()
+    wait(6 * second)
+    socket.receive({
+      deviceStatus: { deviceId: 'd1', state: 'DEVICE_STATE_DISCONNECTED', lastSeenAt: lastFrameAt },
+    })
+    socket.receive({
+      alert: {
+        alertId: 'x1',
+        patientId: 'p1',
+        metric: 'METRIC_DEVICE_CONNECTION',
+        value: 6.4,
+        threshold: 5,
+        severity: 'SEVERITY_WARNING',
+        hops: { sentAt: lastFrameAt, ingestedAt: lastFrameAt },
+      },
+    })
+    wait(second)
+    expect(tile('Ada')).toHaveTextContent('Warning')
+    expect(tile('Ada')).toHaveTextContent('Device disconnected — silent 7 s')
+    // The vitals shown are from before the silence.
+    expect(within(tile('Ada')).getByText('72 bpm').closest('dl')).toHaveClass('dim')
+    const panel = screen.getByRole('complementary', { name: /Active alerts/ })
+    expect(panel).toHaveTextContent('Device disconnected — silent 7 s')
+    expect(within(panel).getByRole('link', { name: 'Ada' })).toHaveAttribute('href', '/patients/p1')
+
+    socket.receive({
+      alertCleared: {
+        alertId: 'x1',
+        patientId: 'p1',
+        metric: 'METRIC_DEVICE_CONNECTION',
+        severity: 'SEVERITY_WARNING',
+      },
+    })
+    wait(second)
+    expect(tile('Ada')).toHaveTextContent('No signal')
+    expect(tile('Ada')).not.toHaveTextContent('Device disconnected')
+    expect(panel).toHaveTextContent('No active alerts')
+  })
+
+  it('says only that a device disconnected when the alert’s seconds aren’t a number', async () => {
+    const { socket } = await live()
+    socket.receive({
+      alert: {
+        alertId: 'x1',
+        patientId: 'p1',
+        metric: 'METRIC_DEVICE_CONNECTION',
+        value: 'NaN',
+        threshold: 5,
+        severity: 'SEVERITY_WARNING',
+      },
+    })
+    wait(second)
+    expect(tile('Ada')).toHaveTextContent('Device disconnected')
+    expect(tile('Ada')).not.toHaveTextContent('silent')
+  })
+
   it('marks a patient whose frames stop as having no signal', async () => {
     const { socket } = await live()
     socket.receive(frame('p1', { heartRateBpm: 72 }))

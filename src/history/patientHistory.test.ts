@@ -87,6 +87,14 @@ describe('PatientHistory', () => {
     expect(h.alerts('temperature', all)).toEqual([])
   })
 
+  it('leaves out disconnect alerts, which belong to no vital', () => {
+    const h = new PatientHistory('p1')
+    h.addAlert(alert('x1', Metric.DEVICE_CONNECTION, t0), t0 + 6_000)
+    for (const vital of ['heart_rate', 'spo2', 'temperature'] as const) {
+      expect(h.alerts(vital, all)).toEqual([])
+    }
+  })
+
   it('gives only the alerts in the window', () => {
     const h = new PatientHistory('p1')
     h.addAlert(alert('old', Metric.SPO2, t0), t0)

@@ -5,7 +5,9 @@ import { fitSubscription, type LiveStatus, type Subscription } from '../live/Liv
 import { useLiveWard, type LiveWard } from '../live/useLiveWard'
 import {
   WardState,
+  silentFor,
   type ActiveAlert,
+  type DisconnectAlert,
   type TileState,
   type VitalKey,
   type Vitals,
@@ -89,7 +91,14 @@ function PatientsView({ patients, ward, dropped, live }: ViewProps & { live: Liv
           </ul>
         )}
       </div>
-      <AlertsPanel alerts={live.state.allAlerts()} byId={byId} now={live.now} />
+      <AlertsPanel
+        alerts={[
+          ...live.state.allAlerts(),
+          ...live.state.disconnectAlerts((id) => byId.get(id)?.device_ids ?? []),
+        ]}
+        byId={byId}
+        now={live.now}
+      />
     </div>
   )
 }
@@ -146,6 +155,7 @@ function PatientTile({ patient, live }: { patient: Patient; live: LiveWard }) {
   const notLive =
     live.covered !== null && !live.covered.has(patient.id) && !live.state.seen(patient.id)
   const shown = notLive ? 'waiting' : state
+  const disconnect = live.state.disconnectAlert(patient.id, patient.device_ids)
   const name = patient.display_name || patient.id
   const label = notLive ? 'Not live' : stateLabels[shown]
   return (
@@ -154,9 +164,10 @@ function PatientTile({ patient, live }: { patient: Patient; live: LiveWard }) {
         <Link to={`/patients/${encodeURIComponent(patient.id)}`}>{name}</Link>
         <span className="tile-state">{label}</span>
       </div>
+      {disconnect && <p className="tile-note">{disconnectText(disconnect, live.now)}</p>}
       <VitalsList
         vitals={live.state.latest(patient.id)}
-        dim={shown === 'disconnected' || shown === 'stale'}
+        dim={shown === 'disconnected' || shown === 'stale' || disconnect !== null}
       />
     </li>
   )
@@ -190,7 +201,7 @@ function AlertsPanel({
   byId,
   now,
 }: {
-  alerts: ActiveAlert[]
+  alerts: (ActiveAlert | DisconnectAlert)[]
   byId: Map<string, Patient>
   now: number
 }) {
@@ -210,7 +221,6 @@ function AlertsPanel({
         <ul>
           {sorted.map((a) => {
             const patient = byId.get(a.patientId)
-            const f = vitalFormats[a.metric]
             return (
               <li key={a.id} className={`alert alert-${a.severity}`}>
                 <span className="alert-severity">
@@ -220,9 +230,7 @@ function AlertsPanel({
                   {patient?.display_name || a.patientId}
                 </Link>
                 <div>
-                  {f.label} {a.value.toFixed(f.digits)} {f.unit} ({a.above ? 'above' : 'below'}{' '}
-                  {a.threshold.toFixed(f.digits)} {f.unit}
-                  {a.windowMs > 0 && `, ${a.windowMs / 1000} s average`})
+                  {a.metric === 'device_connection' ? disconnectText(a, now) : vitalText(a)}
                 </div>
                 <div className="alert-age">{age(now - a.receivedAt)}</div>
               </li>
@@ -236,6 +244,20 @@ function AlertsPanel({
       </p>
     </aside>
   )
+}
+
+function vitalText(a: ActiveAlert): string {
+  const f = vitalFormats[a.metric]
+  return (
+    `${f.label} ${a.value.toFixed(f.digits)} ${f.unit} (${a.above ? 'above' : 'below'} ` +
+    `${a.threshold.toFixed(f.digits)} ${f.unit}` +
+    `${a.windowMs > 0 ? `, ${a.windowMs / 1000} s average` : ''})`
+  )
+}
+
+function disconnectText(a: DisconnectAlert, now: number): string {
+  const seconds = silentFor(a, now)
+  return seconds === null ? 'Device disconnected' : `Device disconnected — silent ${seconds} s`
 }
 
 function age(ms: number): string {
