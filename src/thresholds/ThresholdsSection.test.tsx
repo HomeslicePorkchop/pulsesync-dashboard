@@ -26,7 +26,14 @@ const spo2CriticalDefault = {
   min_value: 90,
   max_value: null,
 }
-const hrCriticalOverride = { ...hrCriticalDefault, min_value: 45, source: 'override' }
+// As the API sends it: microseconds and an offset, which must go back unchanged.
+const overrideAt = '2026-11-12T10:30:00.123456+01:00'
+const hrCriticalOverride = {
+  ...hrCriticalDefault,
+  min_value: 45,
+  source: 'override',
+  updated_at: overrideAt,
+}
 const change = {
   metric: 'heart_rate',
   severity: 'critical',
@@ -161,7 +168,14 @@ describe('alert thresholds', () => {
     expect(await within(await section()).findByRole('status')).toHaveTextContent(
       'Saved: Heart rate critical now alerts below 35 or above 150 bpm.',
     )
-    expect(saved).toEqual({ min_value: 35, max_value: 150 })
+    // Conditional on the rule it was confirmed from, its updated_at as received.
+    expect(saved).toEqual({
+      min_value: 35,
+      max_value: 150,
+      expected_min: 45,
+      expected_max: 150,
+      expected_updated_at: overrideAt,
+    })
     expect(hr).toHaveTextContent('Alerts below 35 or above 150 bpm (instant).')
     expect(within(hr).getByRole('button', { name: 'Edit Heart rate critical' })).toHaveFocus()
     // The change list loads again, and so do the rules: this list's and the charts'.
@@ -237,7 +251,15 @@ describe('alert thresholds', () => {
     await userEvent.click(within(spo2).getByRole('button', { name: 'Review change' }))
     await userEvent.click(within(spo2).getByRole('button', { name: 'Save change' }))
 
-    await waitFor(() => expect(saved).toEqual({ min_value: 91.5, max_value: null }))
+    await waitFor(() =>
+      expect(saved).toEqual({
+        min_value: 91.5,
+        max_value: null,
+        expected_min: 90,
+        expected_max: null,
+        expected_updated_at: at,
+      }),
+    )
     expect(await within(await section()).findByRole('status')).toHaveTextContent(
       'Saved: SpO₂ critical now alerts below 91.5 %.',
     )
@@ -272,7 +294,240 @@ describe('alert thresholds', () => {
       'Reset: Heart rate critical is back to the default, alerting below 40 or above 150 bpm.',
     )
     expect(hr).toHaveTextContent('Alerts below 40 or above 150 bpm (instant).The default.')
-    expect(calls(fetch, 'DELETE', '/v1/patients/p1/thresholds/heart_rate/critical')).toHaveLength(1)
+    const deletes = calls(fetch, 'DELETE', '/v1/patients/p1/thresholds/heart_rate/critical')
+    expect(deletes).toHaveLength(1)
+    // Conditional on the override it was confirmed from, percent-encoded (+ as %2B).
+    expect(new URL(deletes[0].url).search).toBe(
+      '?expected_min=45&expected_max=150&expected_updated_at=2026-11-12T10%3A30%3A00.123456%2B01%3A00',
+    )
+  })
+
+  it('reloads the rules after a stale_threshold, and has the change made again from them', async () => {
+    let hrNow = hrCriticalOverride
+    const saved: unknown[] = []
+    const { fetch } = renderApp({
+      path: '/patients/p1',
+      routes: routes({
+        'GET /v1/patients/p1/thresholds': () =>
+          json({ thresholds: [spo2CriticalDefault, hrWarningDefault, hrNow] }),
+        'PUT /v1/patients/p1/thresholds/heart_rate/critical': async (request: Request) => {
+          const body = (await request.json()) as { expected_max: number }
+          saved.push(body)
+          if (body.expected_max === 150) {
+            // Another clinician changed the other bound after this page loaded it.
+            hrNow = { ...hrCriticalOverride, max_value: 140, updated_at: '2026-11-12T11:00:00Z' }
+            return json(
+              {
+                error: 'stale_threshold',
+                message:
+                  'this rule has changed since it was loaded: it now alerts below 45 and above 140. Load it again, and check the change, before saving it',
+              },
+              409,
+            )
+          }
+          hrNow = { ...hrNow, min_value: 35 }
+          return json(hrNow)
+        },
+      }),
+    })
+    const hr = await rule('Heart rate critical')
+    await changeBelow(hr, '35')
+    const loads = calls(fetch, 'GET', '/v1/patients/p1/thresholds').length
+    await userEvent.click(within(hr).getByRole('button', { name: 'Save change' }))
+
+    expect(await within(hr).findByRole('alert')).toHaveTextContent(
+      "Couldn't save the change. The server said: this rule has changed since it was loaded: it now alerts below 45 and above 140. Load it again, and check the change, before saving it. The rules in force are shown again.",
+    )
+    await waitFor(() =>
+      expect(calls(fetch, 'GET', '/v1/patients/p1/thresholds').length).toBeGreaterThan(loads),
+    )
+    await waitFor(() => expect(hr).toHaveTextContent('Alerts below 45 or above 140 bpm'))
+    // Back to the rule, not a form holding the other bound as it was before.
+    expect(within(hr).queryByLabelText('Alert above (bpm)')).not.toBeInTheDocument()
+    // Shown once the defaults have loaded again too.
+    expect(
+      await within(hr).findByRole('button', { name: 'Edit Heart rate critical' }),
+    ).toHaveFocus()
+    expect(saved).toHaveLength(1)
+
+    await changeBelow(hr, '35')
+    expect(within(hr).getByText(/^Change Heart rate critical/)).toHaveTextContent(
+      'Change Heart rate critical from alerting below 45 or above 140 bpm to alerting below 35 or above 140 bpm?',
+    )
+    await userEvent.click(within(hr).getByRole('button', { name: 'Save change' }))
+    expect(await within(await section()).findByRole('status')).toHaveTextContent(
+      'Saved: Heart rate critical now alerts below 35 or above 140 bpm.',
+    )
+    expect(saved[1]).toMatchObject({
+      min_value: 35,
+      max_value: 140,
+      expected_min: 45,
+      expected_max: 140,
+      expected_updated_at: '2026-11-12T11:00:00Z',
+    })
+  })
+
+  it('reloads the rules after a stale_threshold on a reset, and says no bound as null', async () => {
+    const spo2Override = { ...spo2CriticalDefault, min_value: 88, source: 'override' }
+    let spo2Now = spo2Override
+    const { fetch } = renderApp({
+      path: '/patients/p1',
+      routes: routes({
+        'GET /v1/patients/p1/thresholds': () =>
+          json({ thresholds: [spo2Now, hrWarningDefault, hrCriticalOverride] }),
+        'DELETE /v1/patients/p1/thresholds/spo2/critical': () => {
+          spo2Now = { ...spo2Override, min_value: 85, updated_at: '2026-11-12T11:00:00Z' }
+          return json({ error: 'stale_threshold', message: 'it changed' }, 409)
+        },
+      }),
+    })
+    const spo2 = await rule('SpO₂ critical')
+    await userEvent.click(
+      within(spo2).getByRole('button', { name: 'Reset SpO₂ critical to the default' }),
+    )
+    await userEvent.click(within(spo2).getByRole('button', { name: 'Reset' }))
+
+    expect(await within(spo2).findByRole('alert')).toHaveTextContent(
+      "Couldn't save the change. The server said: it changed. The rules in force are shown again.",
+    )
+    await waitFor(() => expect(spo2).toHaveTextContent('Alerts below 85'))
+    expect(within(spo2).queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+    const deletes = calls(fetch, 'DELETE', '/v1/patients/p1/thresholds/spo2/critical')
+    expect(Object.fromEntries(new URL(deletes[0].url).searchParams)).toEqual({
+      expected_min: '88',
+      expected_max: 'null',
+      expected_updated_at: at,
+    })
+  })
+
+  it('confirms against the rule as it was when the confirmation opened, through a reload', async () => {
+    let hrNow = hrCriticalOverride
+    let saved: unknown
+    renderApp({
+      path: '/patients/p1',
+      routes: routes({
+        'GET /v1/patients/p1/thresholds': () =>
+          json({ thresholds: [spo2CriticalDefault, hrWarningDefault, hrNow] }),
+        'PUT /v1/patients/p1/thresholds/heart_rate/critical': async (request: Request) => {
+          saved = await request.json()
+          return json({ error: 'stale_threshold', message: 'it changed' }, 409)
+        },
+        // Another rule's save that may or may not have happened: everything loads again.
+        'PUT /v1/patients/p1/thresholds/heart_rate/warning': () => {
+          hrNow = { ...hrCriticalOverride, min_value: 50, updated_at: '2026-11-12T11:00:00Z' }
+          return json({ error: 'x', message: 'x' }, 504)
+        },
+      }),
+    })
+    const hr = await rule('Heart rate critical')
+    await changeBelow(hr, '35')
+    const question =
+      'Change Heart rate critical from alerting below 45 or above 150 bpm to alerting below 35 or above 150 bpm?'
+    expect(within(hr).getByText(/^Change Heart rate critical/)).toHaveTextContent(question)
+
+    const warning = await rule('Heart rate warning')
+    await userEvent.click(within(warning).getByRole('button', { name: 'Edit Heart rate warning' }))
+    const above = within(warning).getByLabelText('Alert above (bpm)')
+    await userEvent.clear(above)
+    await userEvent.type(above, '125')
+    await userEvent.click(within(warning).getByRole('button', { name: 'Review change' }))
+    await userEvent.click(within(warning).getByRole('button', { name: 'Save change' }))
+    await waitFor(() => expect(hr).toHaveTextContent('Alerts below 50 or above 150 bpm'))
+
+    // The question, and what the API is told, are still the rule it was opened on.
+    expect(within(hr).getByText(/^Change Heart rate critical/)).toHaveTextContent(question)
+    await userEvent.click(within(hr).getByRole('button', { name: 'Save change' }))
+    await waitFor(() =>
+      expect(saved).toMatchObject({ expected_min: 45, expected_updated_at: overrideAt }),
+    )
+  })
+
+  it('confirms an edit against the rule its form was filled from, through a reload', async () => {
+    let hrNow = hrCriticalOverride
+    let saved: unknown
+    renderApp({
+      path: '/patients/p1',
+      routes: routes({
+        'GET /v1/patients/p1/thresholds': () =>
+          json({ thresholds: [spo2CriticalDefault, hrWarningDefault, hrNow] }),
+        'PUT /v1/patients/p1/thresholds/heart_rate/critical': async (request: Request) => {
+          saved = await request.json()
+          return json({ error: 'stale_threshold', message: 'it changed' }, 409)
+        },
+        // Another rule's save that may or may not have happened: everything loads again.
+        'PUT /v1/patients/p1/thresholds/heart_rate/warning': () => {
+          hrNow = { ...hrCriticalOverride, max_value: 140, updated_at: '2026-11-12T11:00:00Z' }
+          return json({ error: 'x', message: 'x' }, 504)
+        },
+      }),
+    })
+    const hr = await rule('Heart rate critical')
+    await userEvent.click(within(hr).getByRole('button', { name: 'Edit Heart rate critical' }))
+    const below = within(hr).getByLabelText('Alert below (bpm)')
+    await userEvent.clear(below)
+    await userEvent.type(below, '35')
+
+    const warning = await rule('Heart rate warning')
+    await userEvent.click(within(warning).getByRole('button', { name: 'Edit Heart rate warning' }))
+    const above = within(warning).getByLabelText('Alert above (bpm)')
+    await userEvent.clear(above)
+    await userEvent.type(above, '125')
+    await userEvent.click(within(warning).getByRole('button', { name: 'Review change' }))
+    await userEvent.click(within(warning).getByRole('button', { name: 'Save change' }))
+    await waitFor(() => expect(hr).toHaveTextContent('Alerts below 45 or above 140 bpm'))
+
+    // The form's "above 150" came from the rule replaced: the API is told so, and refuses.
+    await userEvent.click(within(hr).getByRole('button', { name: 'Review change' }))
+    expect(within(hr).getByText(/^Change Heart rate critical/)).toHaveTextContent(
+      'Change Heart rate critical from alerting below 45 or above 150 bpm to alerting below 35 or above 150 bpm?',
+    )
+    await userEvent.click(within(hr).getByRole('button', { name: 'Save change' }))
+    await waitFor(() =>
+      expect(saved).toMatchObject({
+        max_value: 150,
+        expected_max: 150,
+        expected_updated_at: overrideAt,
+      }),
+    )
+  })
+
+  it("moves focus to a rule's Edit button only once, not again when the rules reload", async () => {
+    let hrNow = hrCriticalOverride
+    renderApp({
+      path: '/patients/p1',
+      routes: routes({
+        'GET /v1/patients/p1/thresholds': () =>
+          json({ thresholds: [spo2CriticalDefault, hrWarningDefault, hrNow] }),
+        'PUT /v1/patients/p1/thresholds/heart_rate/warning': async (request: Request) =>
+          json({ ...hrWarningDefault, ...((await request.json()) as object), source: 'override' }),
+        'PUT /v1/patients/p1/thresholds/heart_rate/critical': () => {
+          hrNow = { ...hrCriticalOverride, max_value: 140, updated_at: '2026-11-12T11:00:00Z' }
+          return json({ error: 'stale_threshold', message: 'it changed' }, 409)
+        },
+      }),
+    })
+    // Saved first, so its Edit button takes focus.
+    const warning = await rule('Heart rate warning')
+    await userEvent.click(within(warning).getByRole('button', { name: 'Edit Heart rate warning' }))
+    const above = within(warning).getByLabelText('Alert above (bpm)')
+    await userEvent.clear(above)
+    await userEvent.type(above, '125')
+    await userEvent.click(within(warning).getByRole('button', { name: 'Review change' }))
+    await userEvent.click(within(warning).getByRole('button', { name: 'Save change' }))
+    expect(
+      await within(warning).findByRole('button', { name: 'Edit Heart rate warning' }),
+    ).toHaveFocus()
+
+    const hr = await rule('Heart rate critical')
+    await changeBelow(hr, '35')
+    await userEvent.click(within(hr).getByRole('button', { name: 'Save change' }))
+    await waitFor(() => expect(hr).toHaveTextContent('Alerts below 45 or above 140 bpm'))
+    expect(
+      await within(hr).findByRole('button', { name: 'Edit Heart rate critical' }),
+    ).toHaveFocus()
+    expect(
+      await within(warning).findByRole('button', { name: 'Edit Heart rate warning' }),
+    ).not.toHaveFocus()
   })
 
   it.each([
@@ -431,7 +686,13 @@ describe('alert thresholds', () => {
         'GET /v1/thresholds/defaults': () => json({ rules: [] }),
         'GET /v1/patients/p1/thresholds': () =>
           json({
-            thresholds: [hrCriticalOverride, { ...hrWarningDefault, metric: 'resp_rate' }, null],
+            thresholds: [
+              hrCriticalOverride,
+              { ...hrWarningDefault, metric: 'resp_rate' },
+              // Without the updated_at a change is conditional on.
+              { ...spo2CriticalDefault, updated_at: null },
+              null,
+            ],
           }),
       }),
     })
@@ -933,7 +1194,13 @@ describe('ward alert thresholds', () => {
     expect(await within(await section()).findByRole('status')).toHaveTextContent(
       'Saved: Heart rate critical now alerts below 30 or above 150 bpm.',
     )
-    expect(saved).toEqual({ min_value: 30, max_value: 150 })
+    expect(saved).toEqual({
+      min_value: 30,
+      max_value: 150,
+      expected_min: 35,
+      expected_max: 150,
+      expected_updated_at: at,
+    })
     expect(hr).toHaveTextContent('Alerts below 30 or above 150 bpm (instant).')
     await waitFor(() => expect(calls(fetch, 'GET', `${wardPath}/changes`)).toHaveLength(2))
   })
@@ -966,7 +1233,13 @@ describe('ward alert thresholds', () => {
       'Reset: Heart rate critical is back to the default, alerting below 40 or above 150 bpm.',
     )
     expect(hr).toHaveTextContent('The default.')
-    expect(calls(fetch, 'DELETE', `${wardPath}/heart_rate/critical`)).toHaveLength(1)
+    const deletes = calls(fetch, 'DELETE', `${wardPath}/heart_rate/critical`)
+    expect(deletes).toHaveLength(1)
+    expect(Object.fromEntries(new URL(deletes[0].url).searchParams)).toEqual({
+      expected_min: '35',
+      expected_max: '150',
+      expected_updated_at: at,
+    })
   })
 
   it('says when the ward has no patients any more', async () => {
