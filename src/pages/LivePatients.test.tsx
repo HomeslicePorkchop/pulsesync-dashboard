@@ -335,7 +335,7 @@ describe("a ward's live patients", () => {
   })
 
   it('keeps one connection open under StrictMode', async () => {
-    const { live: feed } = await live({ strict: true })
+    const { live: feed } = await live()
     const open = feed.sockets.filter((s) => s.closedWith === null)
     expect(open).toHaveLength(1)
     expect(open[0]).toBe(feed.socket)

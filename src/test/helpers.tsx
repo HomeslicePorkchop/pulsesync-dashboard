@@ -136,15 +136,12 @@ export function renderApp({
   auth = fakeAuth(nurse),
   routes = {},
   lastActivity = Date.now(),
-  strict = false,
 }: {
   path?: string
   auth?: ReturnType<typeof fakeAuth>
   routes?: Record<string, Handler>
   /** For a user who starts signed in: when the session was last used (null for never). */
   lastActivity?: number | null
-  /** Render under StrictMode, as main.tsx does (effects run twice in development). */
-  strict?: boolean
 } = {}) {
   if (auth.initialUser && lastActivity !== null) writeLastActivity(lastActivity)
   const live = fakeLive(auth.backend.getToken)
@@ -152,7 +149,13 @@ export function renderApp({
   const api = createApiClient({
     baseUrl: 'http://api.test',
     getToken: auth.backend.getToken,
-    fetch: fetch as unknown as typeof globalThis.fetch,
+    // Like a browser's, a request already aborted when it's made (as
+    // StrictMode's first effect run aborts it) never reaches the server: it's
+    // neither answered nor counted.
+    fetch: ((input: Request) =>
+      input.signal.aborted
+        ? Promise.reject(new DOMException('This operation was aborted', 'AbortError'))
+        : fetch(input)) as typeof globalThis.fetch,
   })
   // As in production, a plain router (no data router's error page); tests can
   // also navigate where the app has no link.
@@ -171,7 +174,8 @@ export function renderApp({
       </AuthProvider>
     </AppErrorBoundary>
   )
-  const result = render(strict ? <StrictMode>{tree}</StrictMode> : tree)
+  // Under StrictMode, as main.tsx renders, so effects run twice as in development.
+  const result = render(<StrictMode>{tree}</StrictMode>)
   return {
     ...result,
     auth,

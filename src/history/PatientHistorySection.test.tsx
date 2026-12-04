@@ -490,7 +490,9 @@ describe('patient vitals history', () => {
       }),
     })
     await chartsShown()
-    const charts = FakeUplot.instances.slice()
+    // Those shown: StrictMode made and destroyed others.
+    const charts = FakeUplot.instances.filter((c) => !c.destroyed)
+    expect(charts).toHaveLength(3)
     await outageAndBack(live)
     await vi.waitFor(() => expect(telemetryCalls(fetch)).toHaveLength(2))
     // Still loading: the same charts, not "Loading vitals…".
@@ -590,7 +592,9 @@ describe('patient vitals history', () => {
     })
     act(() => vi.advanceTimersByTime(1_000))
     expect(caption('Heart rate')).toHaveTextContent('1 alert')
-    const charts = FakeUplot.instances.slice()
+    // Those shown: StrictMode made and destroyed others.
+    const charts = FakeUplot.instances.filter((c) => !c.destroyed)
+    expect(charts).toHaveLength(3)
 
     await navigate('/patients/p2')
     await screen.findByRole('heading', { name: 'Bo' })
