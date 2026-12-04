@@ -23,8 +23,9 @@ export interface LiveWard {
  * re-rendering about once a second, from the session's live feed (see
  * LiveSession). `key` must change whenever `subscription` does.
  *
- * Each subscribe reply's open alerts replace the alerts held, so a
- * reconnect corrects any alert or clear missed while the feed was down.
+ * Each subscribe reply's open alerts replace the alerts held for the
+ * patients it covers, so a reconnect corrects any alert or clear missed
+ * while the feed was down.
  */
 export function useLiveWard(key: string, subscription: Subscription): LiveWard {
   const [state] = useState(() => new WardState())
@@ -43,7 +44,7 @@ export function useLiveWard(key: string, subscription: Subscription): LiveWard {
       if (next !== 'live') setCovered(null)
     },
     onSubscribed: (patientIds, openAlerts) => {
-      state.replaceAlerts(openAlerts, Date.now())
+      state.replaceAlerts(patientIds, openAlerts, Date.now())
       setCovered(new Set(patientIds))
     },
   })

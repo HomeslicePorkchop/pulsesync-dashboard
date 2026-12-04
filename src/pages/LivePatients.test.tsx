@@ -186,6 +186,14 @@ describe("a ward's live patients", () => {
     expect(panel).toHaveTextContent('Device disconnected — silent 7 s')
     expect(within(panel).getByRole('link', { name: 'Ada' })).toHaveAttribute('href', '/patients/p1')
 
+    // The device is back: the detector says so, and clears the alert.
+    socket.receive({
+      deviceStatus: {
+        deviceId: 'd1',
+        state: 'DEVICE_STATE_ONLINE',
+        lastSeenAt: new Date().toISOString(),
+      },
+    })
     socket.receive({
       alertCleared: {
         alertId: 'x1',
@@ -195,7 +203,58 @@ describe("a ward's live patients", () => {
       },
     })
     wait(second)
-    expect(tile('Ada')).toHaveTextContent('No signal')
+    expect(tile('Ada')).toHaveTextContent('Normal')
+    expect(tile('Ada')).not.toHaveTextContent('Device disconnected')
+    expect(panel).toHaveTextContent('No active alerts')
+  })
+
+  it('keeps showing a cleared disconnect while another of the patient’s devices is silent', async () => {
+    const { socket } = await live({
+      routes: {
+        ...routes,
+        'GET /v1/patients': () =>
+          json({ patients: [{ ...patients[0], device_ids: ['d1', 'd4'] }, patients[1]] }),
+      },
+    })
+    const silentSince = new Date().toISOString()
+    // d4 went silent, then d1, whose alert replaces d4's; then d1 is back.
+    for (const deviceId of ['d4', 'd1']) {
+      socket.receive({
+        deviceStatus: { deviceId, state: 'DEVICE_STATE_DISCONNECTED', lastSeenAt: silentSince },
+      })
+    }
+    socket.receive({
+      alert: {
+        alertId: 'x1',
+        patientId: 'p1',
+        metric: 'METRIC_DEVICE_CONNECTION',
+        value: 6,
+        threshold: 5,
+        severity: 'SEVERITY_WARNING',
+      },
+    })
+    wait(6 * second)
+    socket.receive(frame('p1', { heartRateBpm: 72 }))
+    socket.receive({
+      alertCleared: {
+        alertId: 'x1',
+        patientId: 'p1',
+        metric: 'METRIC_DEVICE_CONNECTION',
+        severity: 'SEVERITY_WARNING',
+      },
+    })
+    wait(second)
+    expect(tile('Ada')).toHaveTextContent('Warning')
+    expect(tile('Ada')).toHaveTextContent('Device disconnected')
+    // The seconds would be d1's, not d4's.
+    expect(tile('Ada')).not.toHaveTextContent('silent')
+    const panel = screen.getByRole('complementary', { name: /Active alerts/ })
+    expect(panel).toHaveTextContent('Device disconnected')
+
+    socket.receive({
+      telemetry: { patientId: 'p1', deviceId: 'd4', ingestedAt: new Date().toISOString() },
+    })
+    wait(second)
     expect(tile('Ada')).not.toHaveTextContent('Device disconnected')
     expect(panel).toHaveTextContent('No active alerts')
   })
@@ -270,6 +329,33 @@ describe("a ward's live patients", () => {
     wait(second)
     expect(tile('Ada')).toHaveTextContent('Normal')
     expect(tile('Bo')).toHaveTextContent('Critical')
+  })
+
+  it('marks a patient who left the ward while the feed was down as not live, without their alerts', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
+    const app = renderApp({ path: '/wards/ICU', routes })
+    await flushEffects(() => screen.queryByRole('listitem', { name: /^Ada:/ }) !== null)
+    const feed = app.live
+    const socket = await firstSocket(feed)
+    socket.open()
+    await act(async () => {})
+    socket.receive({ subscribed: {} })
+    socket.receive({ subscribed: { patientIds: ['p1', 'p2'] } })
+    socket.receive(frame('p1', { spo2Percent: 82 }))
+    socket.receive(criticalSpO2)
+    socket.serverClose(1006)
+    wait(3 * 60 * second) // Ada moves to another ward meanwhile
+    const next = feed.socket
+    next.open()
+    await act(async () => {})
+    next.receive({ subscribed: {} })
+    next.receive({ subscribed: { patientIds: ['p2'] } })
+    wait(second)
+    expect(tile('Ada')).toHaveTextContent('Not live')
+    const panel = screen.getByRole('complementary', { name: /Active alerts/ })
+    expect(panel).toHaveTextContent('No active alerts')
   })
 
   it('says when the server refuses the live-data request, and stops trying', async () => {
