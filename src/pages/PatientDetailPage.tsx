@@ -1,9 +1,11 @@
 import { lazy, Suspense, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { ApiError, unwrap } from '../api/client'
-import { useApi } from '../api/useApi'
+import { useApi, type ApiResult } from '../api/useApi'
 import { LoadErrorBoundary } from '../components/LoadErrorBoundary'
+import type { Threshold, ThresholdScope } from '../thresholds/rules'
 import { ThresholdsSection } from '../thresholds/ThresholdsSection'
+import { useRules } from '../thresholds/useRules'
 import { ApiErrorMessage } from './ApiErrorMessage'
 import { wardPath } from './wardPath'
 
@@ -12,12 +14,9 @@ const PatientHistorySection = lazy(() => import('../history/PatientHistorySectio
 
 export function PatientDetailPage() {
   const id = useParams().id ?? ''
-  // Bumped when a threshold is changed, so the charts load the rules again.
-  const [rulesVersion, setRulesVersion] = useState(0)
   const patient = useApi(`patient:${id}`, (client, signal) =>
     unwrap(client.GET('/v1/patients/{id}', { params: { path: { id } }, signal })),
   )
-
   if (patient.status === 'loading') return <p className="status">Loading patient…</p>
   if (patient.status === 'error') {
     if (patient.error instanceof ApiError && patient.error.status === 404) {
@@ -49,16 +48,37 @@ export function PatientDetailPage() {
         <dd>{p.device_ids.length > 0 ? p.device_ids.join(', ') : 'None'}</dd>
       </dl>
       {/* Keyed, so another patient starts with fresh live data. */}
+      <PatientSections key={p.id} scope={{ kind: 'patient', id: p.id, ward: p.ward || null }} />
+    </section>
+  )
+}
+
+/**
+ * The patient's charts and alert thresholds, with the rules in force loaded
+ * once for both: the thresholds section loads them again after each change
+ * it saves.
+ */
+function PatientSections({ scope }: { scope: Extract<ThresholdScope, { kind: 'patient' }> }) {
+  const rules = useRules(scope)
+  // Which of the two last reloaded them, so only its "Try again" takes focus
+  // if that fails.
+  const [reloadedBy, setReloadedBy] = useState<'charts' | 'section' | null>(null)
+  const rulesFor = (by: 'charts' | 'section'): ApiResult<Threshold[]> => ({
+    ...rules,
+    reload: () => {
+      setReloadedBy(by)
+      rules.reload()
+    },
+    reloaded: rules.reloaded && reloadedBy === by,
+  })
+  return (
+    <>
       <LoadErrorBoundary what="the vitals">
         <Suspense fallback={<p className="status">Loading vitals…</p>}>
-          <PatientHistorySection key={p.id} patientId={p.id} rulesVersion={rulesVersion} />
+          <PatientHistorySection patientId={scope.id} thresholds={rulesFor('charts')} />
         </Suspense>
       </LoadErrorBoundary>
-      <ThresholdsSection
-        key={p.id}
-        scope={{ kind: 'patient', id: p.id, ward: p.ward || null }}
-        onChanged={() => setRulesVersion((n) => n + 1)}
-      />
-    </section>
+      <ThresholdsSection scope={scope} rules={rulesFor('section')} />
+    </>
   )
 }

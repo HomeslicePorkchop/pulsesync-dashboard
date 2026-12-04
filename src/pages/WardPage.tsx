@@ -2,6 +2,7 @@ import { Link, useLocation } from 'react-router'
 import { unwrap } from '../api/client'
 import { useApi } from '../api/useApi'
 import { ThresholdsSection } from '../thresholds/ThresholdsSection'
+import { useRules } from '../thresholds/useRules'
 import { ApiErrorMessage } from './ApiErrorMessage'
 import { LivePatients } from './LivePatients'
 import { wardFromPath } from './wardPath'
@@ -19,6 +20,8 @@ function Ward({ ward }: { ward: string }) {
   const patients = useApi(`ward-patients:${ward}`, (client, signal) =>
     unwrap(client.GET('/v1/patients', { params: { query: { ward } }, signal })),
   )
+  const scope = { kind: 'ward', ward } as const
+  const rules = useRules(scope)
   return (
     <section aria-labelledby="ward-title">
       <p>
@@ -38,7 +41,7 @@ function Ward({ ward }: { ward: string }) {
         ) : (
           <LivePatients patients={patients.data.patients} ward={ward} />
         ))}
-      <ThresholdsSection scope={{ kind: 'ward', ward }} />
+      <ThresholdsSection scope={scope} rules={rules} />
     </section>
   )
 }

@@ -1,6 +1,13 @@
 import type { Schemas } from '../api/client'
 
 export type Threshold = Schemas['Threshold']
+
+/**
+ * Whose rules a section shows: a patient's (with the ward they're on, whose
+ * defaults their overrides replace), or a ward's defaults.
+ */
+export type ThresholdScope =
+  { kind: 'patient'; id: string; ward: string | null } | { kind: 'ward'; ward: string }
 export type ThresholdChange = Schemas['ThresholdChange']
 export type Metric = Schemas['Metric']
 export type Severity = Schemas['Severity']

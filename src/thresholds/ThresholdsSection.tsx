@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { useApiClient } from '../api/ApiContext'
 import { ApiError, AuthTokenError, unwrap } from '../api/client'
 import { describeError } from '../api/errors'
-import { useApi } from '../api/useApi'
+import { useApi, type ApiResult } from '../api/useApi'
 import { useStaff } from '../auth/AuthContext'
 import { SignOutButton } from '../components/SignOutButton'
 import { ApiErrorMessage } from '../pages/ApiErrorMessage'
@@ -18,23 +18,12 @@ import {
   sortRules,
   type Threshold,
   type ThresholdChange,
+  type ThresholdScope,
 } from './rules'
+import { checkRules } from './useRules'
 
 /** How many recent changes to show. */
 const changesShown = 20
-
-/**
- * Whose rules a section shows: a patient's (with the ward they're on, whose
- * defaults their overrides replace), or a ward's defaults.
- */
-export type ThresholdScope =
-  { kind: 'patient'; id: string; ward: string | null } | { kind: 'ward'; ward: string }
-
-function checkRules(r: { thresholds?: unknown } | undefined): Threshold[] {
-  // Checked here, so a bad reply shows as an error rather than breaking the page.
-  if (!Array.isArray(r?.thresholds)) throw new Error('Unusable thresholds reply: bad thresholds')
-  return r.thresholds.filter(isRule)
-}
 
 /**
  * A patient's or a ward's alert rules: the defaults, and the patient's or
@@ -42,34 +31,19 @@ function checkRules(r: { thresholds?: unknown } | undefined): Threshold[] {
  * here after confirming. A change is made only if the rule is still the one
  * confirmed (the API answers 409 stale_threshold otherwise, and the rules
  * load again). Every change is audited by the API, and listed under the
- * rules. `onChanged` is called after each saved change, so other parts of the
- * page can refresh.
+ * rules. `rules` are the scope's rules in force (useRules), loaded by the
+ * page so other parts of it share them: they load again after each saved
+ * change.
  */
 export function ThresholdsSection({
   scope,
-  onChanged,
+  rules,
 }: {
   scope: ThresholdScope
-  onChanged?(): void
+  rules: ApiResult<Threshold[]>
 }) {
   const canEdit = useStaff().role === 'clinician'
   const key = scope.kind === 'patient' ? `patient:${scope.id}` : `ward:${scope.ward}`
-  const rules = useApi(`rules:${key}`, (client, signal) =>
-    (scope.kind === 'patient'
-      ? unwrap(
-          client.GET('/v1/patients/{id}/thresholds', {
-            params: { path: { id: scope.id } },
-            signal,
-          }),
-        )
-      : unwrap(
-          client.GET('/v1/wards/{ward}/thresholds', {
-            params: { path: { ward: scope.ward } },
-            signal,
-          }),
-        )
-    ).then(checkRules),
-  )
   const defaults = useApi('threshold-defaults', (client, signal) =>
     unwrap(client.GET('/v1/thresholds/defaults', { signal })).then((r) => {
       if (!Array.isArray(r?.thresholds)) throw new Error('Unusable defaults reply: bad thresholds')
@@ -135,7 +109,6 @@ export function ThresholdsSection({
     defaults.reload()
     if (patientWard !== null) wardRules.reload()
     changes.reload()
-    onChanged?.()
   }
 
   let list: ReactNode = null
@@ -156,7 +129,6 @@ export function ThresholdsSection({
       rules.reload()
       setNotice(message)
       changes.reload()
-      onChanged?.()
     }
     // Two rules with the same metric and severity are told apart by window.
     const counts = new Map<string, number>()

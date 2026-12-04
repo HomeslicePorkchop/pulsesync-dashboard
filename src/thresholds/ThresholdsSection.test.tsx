@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { emptyHistoryRoutes, json, nurse, renderApp } from '../test/helpers'
+import { emptyHistoryRoutes, flushEffects, json, nurse, renderApp } from '../test/helpers'
 
 const patient = { id: 'p1', display_name: 'Ada', ward: 'ICU', device_ids: ['d1'] }
 const at = '2026-11-10T00:00:00Z'
@@ -78,6 +78,12 @@ async function section() {
 async function rule(name: string) {
   const heading = await within(await section()).findByRole('heading', { name })
   return heading.closest('li')!
+}
+
+/** A vital's chart caption, which says the rules it draws. */
+async function chartCaption(title: string) {
+  const figure = await screen.findByRole('figure', { name: title })
+  return figure.querySelector('figcaption')!
 }
 
 function calls(fetch: ReturnType<typeof renderApp>['fetch'], method: string, path: string) {
@@ -178,12 +184,95 @@ describe('alert thresholds', () => {
     })
     expect(hr).toHaveTextContent('Alerts below 35 or above 150 bpm (instant).')
     expect(within(hr).getByRole('button', { name: 'Edit Heart rate critical' })).toHaveFocus()
-    // The change list loads again, and so do the rules: this list's and the charts'.
+    // The change list loads again, and so do the rules, once for this list and the charts.
     await waitFor(() =>
       expect(calls(fetch, 'GET', '/v1/patients/p1/thresholds/changes')).toHaveLength(2),
     )
     await waitFor(() =>
-      expect(calls(fetch, 'GET', '/v1/patients/p1/thresholds')).toHaveLength(rulesLoads + 2),
+      expect(calls(fetch, 'GET', '/v1/patients/p1/thresholds')).toHaveLength(rulesLoads + 1),
+    )
+  })
+
+  it('loads the rules once, for this list and the charts both', async () => {
+    const { fetch } = renderApp({ path: '/patients/p1', routes: routes() })
+    await rule('Heart rate critical')
+    expect(await chartCaption('Heart rate')).toHaveTextContent(
+      'Alerts now: warning below 50 or above 120 bpm (30 s average); critical below 45 or above 150 bpm.',
+    )
+    await flushEffects(() => false)
+    expect(calls(fetch, 'GET', '/v1/patients/p1/thresholds')).toHaveLength(1)
+  })
+
+  it('keeps the charts’ rules after a change until the new ones load', async () => {
+    let hrNow = hrCriticalOverride
+    let answerReload: (() => void) | null = null
+    let loads = 0
+    renderApp({
+      path: '/patients/p1',
+      routes: routes({
+        'GET /v1/patients/p1/thresholds': () => {
+          const reply = () => json({ thresholds: [spo2CriticalDefault, hrWarningDefault, hrNow] })
+          // The reload after the save waits to be answered.
+          if (loads++ === 0) return reply()
+          return new Promise<Response>((resolve) => (answerReload = () => resolve(reply())))
+        },
+        'PUT /v1/patients/p1/thresholds/heart_rate/critical': () => {
+          hrNow = { ...hrCriticalOverride, min_value: 35 }
+          return json(hrNow)
+        },
+      }),
+    })
+    const hr = await rule('Heart rate critical')
+    expect(await chartCaption('Heart rate')).toHaveTextContent('critical below 45 or above 150 bpm')
+    await changeBelow(hr, '35')
+    await userEvent.click(within(hr).getByRole('button', { name: 'Save change' }))
+    await waitFor(() => expect(answerReload).not.toBeNull())
+    await flushEffects(() => false)
+
+    expect(await chartCaption('Heart rate')).toHaveTextContent('critical below 45 or above 150 bpm')
+    await act(async () => answerReload!())
+    await waitFor(async () =>
+      expect(await chartCaption('Heart rate')).toHaveTextContent(
+        'critical below 35 or above 150 bpm',
+      ),
+    )
+  })
+
+  it('draws no rules on the charts once they’ve failed to load again, even while retried', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    let answerRetry: (() => void) | null = null
+    let loads = 0
+    renderApp({
+      path: '/patients/p1',
+      routes: routes({
+        'GET /v1/patients/p1/thresholds': () => {
+          const reply = () =>
+            json({ thresholds: [spo2CriticalDefault, hrWarningDefault, hrCriticalOverride] })
+          loads++
+          if (loads === 1) return reply()
+          // The reload after the save fails; the charts' retry waits to be answered.
+          if (loads === 2) return json({ error: 'internal', message: 'x' }, 500)
+          return new Promise<Response>((resolve) => (answerRetry = () => resolve(reply())))
+        },
+        'PUT /v1/patients/p1/thresholds/heart_rate/critical': () =>
+          json({ ...hrCriticalOverride, min_value: 35 }),
+      }),
+    })
+    const hr = await rule('Heart rate critical')
+    expect(await chartCaption('Heart rate')).toHaveTextContent('Alerts now')
+    await changeBelow(hr, '35')
+    await userEvent.click(within(hr).getByRole('button', { name: 'Save change' }))
+    const vitals = screen.getByRole('region', { name: 'Vitals' })
+    await userEvent.click(await within(vitals).findByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(answerRetry).not.toBeNull())
+    await flushEffects(() => false)
+
+    expect(await chartCaption('Heart rate')).not.toHaveTextContent('Alerts now')
+    await act(async () => answerRetry!())
+    await waitFor(async () =>
+      expect(await chartCaption('Heart rate')).toHaveTextContent(
+        'critical below 45 or above 150 bpm',
+      ),
     )
   })
 
@@ -624,9 +713,9 @@ describe('alert thresholds', () => {
     renderApp({
       path: '/patients/p1',
       routes: routes({
-        // The first two are this list's and the charts'; then they fail.
+        // The first, for this list and the charts; then they fail.
         'GET /v1/patients/p1/thresholds': () =>
-          rulesReplies++ < 2
+          rulesReplies++ < 1
             ? json({ thresholds: [spo2CriticalDefault, hrWarningDefault, hrCriticalOverride] })
             : json({ error: 'internal', message: 'x' }, 500),
         'PUT /v1/patients/p1/thresholds/heart_rate/critical': () => {
@@ -786,9 +875,9 @@ describe('alert thresholds', () => {
       "Couldn't save the change. The PulseSync API didn't answer, so the change may or may not have been saved.",
     )
     expect(within(hr).queryByRole('button', { name: 'Save change' })).not.toBeInTheDocument()
-    // This list's rules and the charts' both load again, and the changes.
+    // The rules load again, once for this list and the charts, and the changes.
     await waitFor(() =>
-      expect(calls(fetch, 'GET', '/v1/patients/p1/thresholds')).toHaveLength(loads + 2),
+      expect(calls(fetch, 'GET', '/v1/patients/p1/thresholds')).toHaveLength(loads + 1),
     )
     await waitFor(() =>
       expect(calls(fetch, 'GET', '/v1/patients/p1/thresholds/changes')).toHaveLength(2),
@@ -826,7 +915,7 @@ describe('alert thresholds', () => {
       'Saved: Heart rate critical now alerts with the new bounds.',
     )
     await waitFor(() =>
-      expect(calls(fetch, 'GET', '/v1/patients/p1/thresholds')).toHaveLength(loads + 2),
+      expect(calls(fetch, 'GET', '/v1/patients/p1/thresholds')).toHaveLength(loads + 1),
     )
   })
 
