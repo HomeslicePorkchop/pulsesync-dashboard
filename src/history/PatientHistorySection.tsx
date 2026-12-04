@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { unwrap, type Schemas } from '../api/client'
-import { useApi } from '../api/useApi'
+import { useApi, type ApiResult } from '../api/useApi'
 import { fitSubscription, type LiveStatus } from '../live/LiveFeed'
 import { useLiveFeed } from '../live/LiveSession'
 import type { VitalKey } from '../live/wardState'
@@ -13,6 +13,8 @@ import { VitalChart } from './VitalChart'
 
 type Threshold = Schemas['Threshold']
 type HistoryReply = ConstructorParameters<typeof HistorySeries>[0]
+
+const noRules: Threshold[] = []
 
 const ranges = [
   { id: '15m', label: '15 min', long: 'Last 15 minutes', ms: 15 * 60_000 },
@@ -39,11 +41,11 @@ const renderEveryMs = 1_000
  */
 export default function PatientHistorySection({
   patientId,
-  rulesVersion = 0,
+  thresholds,
 }: {
   patientId: string
-  /** Changed when the patient's thresholds were edited on the page: loads them again. */
-  rulesVersion?: number
+  /** The patient's rules in force, loaded by the page (useRules), again after each change. */
+  thresholds: ApiResult<Threshold[]>
 }) {
   const [rangeId, setRangeId] = useState<RangeId>('1h')
   const range = ranges.find((r) => r.id === rangeId)!
@@ -71,16 +73,6 @@ export default function PatientHistorySection({
     new HistorySeries(reply) // throws here, for useApi to show, if it's unusable
     return reply
   })
-  const thresholds = useApi(`thresholds:${patientId}:${rulesVersion}`, (client, signal) =>
-    unwrap(
-      client.GET('/v1/patients/{id}/thresholds', { params: { path: { id: patientId } }, signal }),
-    ).then((r) => {
-      // Checked here, so a bad reply shows as an error rather than breaking the page.
-      if (!Array.isArray(r?.thresholds))
-        throw new Error('Unusable thresholds reply: bad thresholds')
-      return r.thresholds.filter((t) => typeof t === 'object' && t !== null)
-    }),
-  )
   const status = usePatientLive(store, () => {
     setAutoReloaded(true)
     history.reload()
@@ -118,7 +110,17 @@ export default function PatientHistorySection({
   const series = shown ? store.seriesFor(shown.rangeId, shown.data, now) : null
   const window: Window = [now - shownRange.ms, now]
   series?.dropBefore(window[0])
-  const rules = thresholds.status === 'success' ? thresholds.data : []
+  // The last rules loaded, still drawn while they load again after a change,
+  // so the bands and captions don't drop out meanwhile. None once they've
+  // failed to load, so "Try again" doesn't bring back rules out of date.
+  const [lastRules, setLastRules] = useState<Threshold[]>(noRules)
+  const rules =
+    thresholds.status === 'success'
+      ? thresholds.data
+      : thresholds.status === 'error'
+        ? noRules
+        : lastRules
+  if (lastRules !== rules) setLastRules(rules)
 
   return (
     <section aria-labelledby="history-title">

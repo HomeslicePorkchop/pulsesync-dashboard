@@ -315,6 +315,26 @@ describe('patient vitals history', () => {
     expect(caption('Heart rate')).not.toHaveTextContent('Alerts now')
   })
 
+  it('focuses its own “Try again” after the thresholds fail again, not the section’s below', async () => {
+    renderApp({
+      path: '/patients/p1',
+      routes: routes({
+        'GET /v1/patients/p1/thresholds': () => json({ error: 'internal', message: 'x' }, 500),
+      }),
+    })
+    const vitals = await vitalsSection()
+    await within(vitals).findByRole('alert')
+    // The section below shares the rules, and so their error.
+    const thresholds = screen.getByRole('region', { name: 'Alert thresholds' })
+    expect(await within(thresholds).findByRole('alert')).toHaveTextContent(
+      "Couldn't load the alert thresholds.",
+    )
+    await userEvent.click(within(vitals).getByRole('button', { name: 'Try again' }))
+    await vi.waitFor(() =>
+      expect(within(vitals).getByRole('button', { name: 'Try again' })).toHaveFocus(),
+    )
+  })
+
   it('draws the thresholds and alert markers', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
     const { live } = renderApp({ path: '/patients/p1', routes: routes() })
