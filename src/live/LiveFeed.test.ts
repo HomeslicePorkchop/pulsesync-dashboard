@@ -54,7 +54,8 @@ afterEach(() => {
 describe('LiveFeed', () => {
   it('authenticates first, then subscribes once the server acknowledges', async () => {
     const t = setup()
-    t.feed.subscribe({ wards: ['ICU'], patientIds: ['p9'] })
+    const subscription = { wards: ['ICU'], patientIds: ['p9'] }
+    t.feed.subscribe(subscription)
     t.feed.start()
     expect(t.statuses).toEqual(['connecting'])
     t.last().open()
@@ -72,7 +73,34 @@ describe('LiveFeed', () => {
     expect(t.onSubscribed).toHaveBeenCalledWith(
       ['p1', 'p9'],
       [expect.objectContaining({ alertId: 'a1', patientId: 'p1', value: 85 })],
+      subscription,
     )
+    // The very subscription it answers, for the caller to tell replies apart.
+    expect(t.onSubscribed.mock.calls[0][2]).toBe(subscription)
+  })
+
+  it('says which subscription each reply answers, a re-auth too, while newer ones are on their way', async () => {
+    const iat = Date.now() / 1000
+    const t = setup(jwt({ iat, exp: iat + 3600 }))
+    const first = { wards: ['ICU'], patientIds: [] }
+    t.feed.subscribe(first)
+    t.feed.start()
+    await connect(t)
+    const second = { wards: ['ICU', 'HDU'], patientIds: [] }
+    t.feed.subscribe(second)
+    await vi.advanceTimersByTimeAsync(55 * minute) // a re-auth, after the second
+    const third = { wards: ['HDU'], patientIds: [] }
+    t.feed.subscribe(third)
+    for (let i = 0; i < 4; i++) t.last().receive({ subscribed: { patientIds: [] } })
+    expect(t.onSubscribed.mock.calls.map((c) => c[2])).toEqual([first, second, second, third])
+    expect(t.onSubscribed.mock.calls[1][2]).toBe(second)
+
+    // A new connection starts afresh.
+    t.last().serverClose(1011)
+    await vi.advanceTimersByTimeAsync(minute)
+    await connect(t)
+    t.last().receive({ subscribed: { patientIds: [] } })
+    expect(t.onSubscribed.mock.calls[4][2]).toBe(third)
   })
 
   it('passes on telemetry, alerts and device status, and ignores what it can’t read', async () => {
@@ -276,6 +304,7 @@ describe('LiveFeed', () => {
     expect(t.onSubscribed).toHaveBeenLastCalledWith(
       ['p1'],
       [expect.objectContaining({ alertId: 'a2', patientId: 'p1' })],
+      expect.anything(),
     )
   })
 

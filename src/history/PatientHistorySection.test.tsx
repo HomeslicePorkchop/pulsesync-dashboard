@@ -131,6 +131,87 @@ describe('patient vitals history', () => {
     expect(screen.getByRole('button', { name: '1 h' })).toHaveAttribute('aria-pressed', 'false')
   })
 
+  it('shows a range loaded in the last 5 minutes again without loading it', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    const { fetch, live } = renderApp({ path: '/patients/p1', routes: routes() })
+    await chartsShown()
+    const socket = live.socket
+    socket.open()
+    await act(async () => {})
+    socket.receive({ subscribed: {} })
+    const choose = async (label: string, calls: number) => {
+      await userEvent.click(screen.getByRole('button', { name: label }))
+      await vi.waitFor(() => expect(telemetryCalls(fetch)).toHaveLength(calls))
+      await vi.waitFor(() => expect(caption('Heart rate')).toHaveTextContent(captions[label]))
+    }
+    const captions: Record<string, string> = { '1 h': 'Last hour:', '24 h': 'Last 24 hours:' }
+
+    // Connected, but the patient's subscribe not yet answered: frames may be missed.
+    await choose('24 h', 2)
+    await choose('1 h', 3)
+    // Answered, but without the patient (left out to fit the API's limits): still not live.
+    socket.receive({ subscribed: { patientIds: [] } })
+    await choose('24 h', 4)
+    await choose('1 h', 5)
+    await choose('24 h', 6)
+    socket.receive({ subscribed: { patientIds: ['p1'] } })
+    await choose('1 h', 7)
+    await choose('24 h', 8)
+    await choose('1 h', 8)
+    // Reused, and shown at once, never as "updating" to it, even for a render.
+    const added: string[] = []
+    const observer = new MutationObserver((records) =>
+      records.forEach((r) => r.addedNodes.forEach((n) => added.push(n.textContent ?? ''))),
+    )
+    observer.observe(document.body, { childList: true, subtree: true })
+    await userEvent.click(screen.getByRole('button', { name: '24 h' }))
+    await act(async () => {})
+    observer.disconnect()
+    expect(caption('Heart rate')).toHaveTextContent(captions['24 h'])
+    expect(added.filter((text) => text.includes('Updating to'))).toEqual([])
+    expect(telemetryCalls(fetch)).toHaveLength(8)
+    await choose('1 h', 8)
+    expect(chart(0).data[1]).toHaveLength(60)
+
+    act(() => vi.advanceTimersByTime(5 * 60_000))
+    await choose('24 h', 9)
+    // After an outage, none is reused.
+    socket.serverClose(1011)
+    await act(async () => {})
+    await choose('1 h', 10)
+  })
+
+  it('keeps the charts while a newly chosen range loads, saying they’re the last range', async () => {
+    let answer24h: (() => void) | undefined
+    const { fetch } = renderApp({
+      path: '/patients/p1',
+      routes: routes({
+        'GET /v1/patients/p1/telemetry': (request: Request) =>
+          span(new URL(request.url)) === 60 * 60_000
+            ? telemetry()(request)
+            : new Promise<Response>((resolve) => {
+                answer24h = () => resolve(telemetry()(request))
+              }),
+      }),
+    })
+    await chartsShown()
+    await userEvent.click(screen.getByRole('button', { name: '24 h' }))
+    await vi.waitFor(() => expect(telemetryCalls(fetch)).toHaveLength(2))
+
+    expect(
+      screen.getByText('Updating to last 24 hours: showing last hour until then.'),
+    ).toHaveAttribute('role', 'status')
+    expect(screen.queryByText('Loading vitals…')).not.toBeInTheDocument()
+    expect(screen.getByRole('figure', { name: 'Heart rate' })).toHaveAttribute('aria-busy', 'true')
+    expect(caption('Heart rate')).toHaveTextContent(/^Last hour:/)
+    expect(screen.getByRole('button', { name: '24 h' })).toHaveAttribute('aria-pressed', 'true')
+
+    act(() => answer24h!())
+    await vi.waitFor(() => expect(caption('Heart rate')).toHaveTextContent(/^Last 24 hours:/))
+    expect(screen.queryByText(/^Updating to/)).not.toBeInTheDocument()
+    expect(screen.getByRole('figure', { name: 'Heart rate' })).toHaveAttribute('aria-busy', 'false')
+  })
+
   it('adds live frames to the charts, and marks alerts that arrive', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
     const { live } = renderApp({ path: '/patients/p1', routes: routes() })
@@ -241,6 +322,7 @@ describe('patient vitals history', () => {
     live.socket.open()
     await act(async () => {})
     live.socket.receive({ subscribed: {} })
+    live.socket.receive({ subscribed: { patientIds: ['p1'] } }) // the subscribe's reply
     const alertMs = Date.now() - 60_000
     live.socket.receive({
       alert: {
@@ -336,6 +418,7 @@ describe('patient vitals history', () => {
     live.socket.open()
     await act(async () => {})
     live.socket.receive({ subscribed: {} })
+    live.socket.receive({ subscribed: { patientIds: ['p1'] } }) // the subscribe's reply
     live.socket.receive({
       alert: {
         alertId: 'a1',
@@ -390,6 +473,7 @@ describe('patient vitals history', () => {
     live.socket.open()
     await act(async () => {})
     live.socket.receive({ subscribed: {} })
+    live.socket.receive({ subscribed: { patientIds: ['p1'] } }) // the subscribe's reply
     vi.useRealTimers()
   }
 
@@ -479,7 +563,7 @@ describe('patient vitals history', () => {
     expect(await screen.findByRole('figure', { name: 'Heart rate' })).toBeInTheDocument()
   })
 
-  it('starts afresh for another patient: a new feed, new charts and no old alerts', async () => {
+  it('starts afresh for another patient on the same live connection: new charts and no old alerts', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
     const { live, navigate } = renderApp({
       path: '/patients/p1',
@@ -495,6 +579,7 @@ describe('patient vitals history', () => {
     first.open()
     await act(async () => {})
     first.receive({ subscribed: {} })
+    first.receive({ subscribed: { patientIds: ['p1'] } }) // the subscribe's reply
     first.receive({
       alert: {
         alertId: 'a1',
@@ -510,15 +595,23 @@ describe('patient vitals history', () => {
     await navigate('/patients/p2')
     await screen.findByRole('heading', { name: 'Bo' })
     await chartsShown()
-    expect(first.closedWith).not.toBeNull()
     expect(charts.every((c) => c.destroyed)).toBe(true)
     expect(caption('Heart rate')).toHaveTextContent('No alerts')
-    const next = live.socket
-    expect(next).not.toBe(first)
-    next.open()
-    await act(async () => {})
-    next.receive({ subscribed: {} })
-    expect(next.sent).toContainEqual({ subscribe: { patientIds: ['p2'] } })
+    await flushEffects(() => first.sent.length > 2)
+    expect(live.sockets).toEqual([first])
+    expect(first.closedWith).toBeNull()
+    expect(first.sent.at(-1)).toEqual({ subscribe: { patientIds: ['p2'] } })
+    // The first patient's events, still on their way, aren't this one's.
+    first.receive({
+      alert: {
+        alertId: 'a2',
+        patientId: 'p1',
+        metric: 'METRIC_HEART_RATE',
+        severity: 'SEVERITY_WARNING',
+      },
+    })
+    act(() => vi.advanceTimersByTime(1_000))
+    expect(caption('Heart rate')).toHaveTextContent('No alerts')
   })
 
   it('says it couldn’t load the vitals when the reply is unusable', async () => {

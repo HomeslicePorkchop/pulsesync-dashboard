@@ -1,8 +1,8 @@
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { unwrap, type Schemas } from '../api/client'
 import { useApi } from '../api/useApi'
 import { fitSubscription, type LiveStatus } from '../live/LiveFeed'
-import { useCreateFeed } from '../live/LiveContext'
+import { useLiveFeed } from '../live/LiveSession'
 import type { VitalKey } from '../live/wardState'
 import { RetryButton } from '../components/RetryButton'
 import { ApiErrorMessage } from '../pages/ApiErrorMessage'
@@ -47,7 +47,16 @@ export default function PatientHistorySection({
 }) {
   const [rangeId, setRangeId] = useState<RangeId>('1h')
   const range = ranges.find((r) => r.id === rangeId)!
+  // Whether the last reload was the automatic one after an outage: "Try
+  // again" takes focus only after the user's own retry fails.
+  const [autoReloaded, setAutoReloaded] = useState(false)
+  const [store] = useState(() => new PatientHistory(patientId))
+  const now = useNow()
   const history = useApi(`history:${patientId}:${rangeId}`, async (client, signal) => {
+    // A range loaded recently is still up to date (live frames keep it so).
+    // By the render's clock, so this and the render agree on whether it's reused.
+    const reusable = store.reusable(rangeId, now)
+    if (reusable) return reusable
     // Up to the server's now (no `to`), so its reply's end is on the same
     // clock as frames' receipt times: see HistorySeries.addFrame.
     const reply = await unwrap(
@@ -72,10 +81,7 @@ export default function PatientHistorySection({
       return r.thresholds.filter((t) => typeof t === 'object' && t !== null)
     }),
   )
-  // Whether the last reload was the automatic one after an outage: "Try
-  // again" takes focus only after the user's own retry fails.
-  const [autoReloaded, setAutoReloaded] = useState(false)
-  const { store, status, now } = usePatientLive(patientId, () => {
+  const status = usePatientLive(store, () => {
     setAutoReloaded(true)
     history.reload()
   })
@@ -88,22 +94,29 @@ export default function PatientHistorySection({
   }
 
   // The last history loaded, shown while it loads again after an outage, or
-  // if that fails (so no "Try again" takes focus unasked): the live frames
-  // keep it up to date meanwhile.
+  // if that fails (so no "Try again" takes focus unasked), and while a newly
+  // chosen range loads: the live frames keep it up to date meanwhile.
   const [lastLoaded, setLastLoaded] = useState<{ rangeId: RangeId; data: HistoryReply } | null>(
     null,
   )
   if (history.status === 'success' && lastLoaded?.data !== history.data) {
     setLastLoaded({ rangeId, data: history.data })
   }
+  // A range reused is shown at once, not "updating" while useApi catches up.
+  const reused = history.status === 'loading' ? store.reusable(rangeId, now) : null
   const shown =
     history.status === 'success'
-      ? history.data
-      : lastLoaded?.rangeId === rangeId
-        ? lastLoaded.data
-        : null
-  const series = shown ? store.seriesFor(shown) : null
-  const window: Window = [now - range.ms, now]
+      ? { rangeId, data: history.data }
+      : reused
+        ? { rangeId, data: reused }
+        : lastLoaded && (lastLoaded.rangeId === rangeId || history.status === 'loading')
+          ? lastLoaded
+          : null
+  // Another range's charts, until the chosen one's arrive.
+  const updating = shown !== null && shown.rangeId !== rangeId
+  const shownRange = shown ? ranges.find((r) => r.id === shown.rangeId)! : range
+  const series = shown ? store.seriesFor(shown.rangeId, shown.data, now) : null
+  const window: Window = [now - shownRange.ms, now]
   series?.dropBefore(window[0])
   const rules = thresholds.status === 'success' ? thresholds.data : []
 
@@ -130,6 +143,12 @@ export default function PatientHistorySection({
         <ApiErrorMessage error={thresholds.error} what="the alert thresholds" retry={thresholds} />
       )}
       {history.status === 'loading' && !series && <p className="status">Loading vitals…</p>}
+      {updating && (
+        <p className="status" role="status">
+          Updating to {range.long.toLowerCase()}: showing {shownRange.long.toLowerCase()} until
+          then.
+        </p>
+      )}
       {history.status === 'error' &&
         (series ? (
           <div>
@@ -147,7 +166,12 @@ export default function PatientHistorySection({
           const alerts = store.alerts(key, window)
           const metricRules = rules.filter((t) => t.metric === key)
           return (
-            <figure key={key} className="vital" aria-labelledby={`vital-${key}`}>
+            <figure
+              key={key}
+              className="vital"
+              aria-labelledby={`vital-${key}`}
+              aria-busy={updating}
+            >
               <h3 id={`vital-${key}`}>{vitals[key].title}</h3>
               <VitalChart
                 columns={columns}
@@ -157,7 +181,7 @@ export default function PatientHistorySection({
                 unit={vitals[key].unit}
               />
               <figcaption>
-                {describe(key, range.long, series.summary(key, window))}{' '}
+                {describe(key, shownRange.long, series.summary(key, window))}{' '}
                 {describeRules(key, metricRules)}{' '}
                 {alerts.length === 0
                   ? 'No alerts in this range since this page was opened.'
@@ -171,40 +195,43 @@ export default function PatientHistorySection({
 }
 
 /**
- * Subscribes to the patient on the live feed, re-rendering about once a
- * second. Calls `onReconnected` when the feed is back after an outage, to
- * load the history again over the frames it missed.
+ * Feeds the store's patient's live frames and alerts into it, from the session's
+ * live feed, and returns its status. Calls `onReconnected` when the
+ * feed is back after an outage, to load the history again over the frames it
+ * missed.
  */
-function usePatientLive(patientId: string, onReconnected: () => void) {
-  const createFeed = useCreateFeed()
-  const [store] = useState(() => new PatientHistory(patientId))
+function usePatientLive(store: PatientHistory, onReconnected: () => void) {
+  const { patientId } = store
   const [status, setStatus] = useState<LiveStatus>('connecting')
+  const previous = useRef<LiveStatus>('connecting')
+  const subscription = useMemo(() => fitSubscription([], [patientId]).subscription, [patientId])
+
+  useLiveFeed(patientId, subscription, {
+    onData: (data) => {
+      if (data.case === 'telemetry') store.addFrame(data.value, Date.now())
+      else if (data.case === 'alert') store.addAlert(data.value, Date.now())
+    },
+    onStatus: (next) => {
+      if (next !== 'live') store.setLive(false)
+      if (next === 'live' && previous.current === 'reconnecting') onReconnected()
+      previous.current = next
+      setStatus(next)
+    },
+    // The patient's frames arrive from here on, not just once the feed is up.
+    onSubscribed: (patientIds) => store.setLive(patientIds.includes(patientId)),
+  })
+
+  return status
+}
+
+/** The time, moving on every renderEveryMs, so the charts move on and take in live frames. */
+function useNow(): number {
   const [now, setNow] = useState(() => Date.now())
-  const reconnected = useEffectEvent(onReconnected)
-
   useEffect(() => {
-    let previous: LiveStatus = 'connecting'
-    const feed = createFeed({
-      onData: (data) => {
-        if (data.case === 'telemetry') store.addFrame(data.value, Date.now())
-        else if (data.case === 'alert') store.addAlert(data.value, Date.now())
-      },
-      onStatus: (next) => {
-        if (next === 'live' && previous === 'reconnecting') reconnected()
-        previous = next
-        setStatus(next)
-      },
-    })
-    feed.subscribe(fitSubscription([], [patientId]).subscription)
-    feed.start()
     const tick = setInterval(() => setNow(Date.now()), renderEveryMs)
-    return () => {
-      clearInterval(tick)
-      feed.stop()
-    }
-  }, [createFeed, store, patientId])
-
-  return { store, status, now }
+    return () => clearInterval(tick)
+  }, [])
+  return now
 }
 
 function liveNote(status: LiveStatus): string {
