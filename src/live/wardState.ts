@@ -61,7 +61,8 @@ export interface DisconnectAlert {
   /**
    * How long the device had been silent when the alert was raised; null if
    * the alert's value isn't a number of seconds (protojson accepts "NaN" and
-   * "Infinity").
+   * "Infinity"), or after its AlertCleared, while another device is still
+   * silent: they'd be the device that came back's.
    */
   silentSeconds: number | null
   /** As for ActiveAlert. */
@@ -97,6 +98,15 @@ interface PatientLive {
   alerts: Map<string, ActiveAlert>
   /** One per patient, as in the workers: another device's silence replaces it. */
   disconnect: DisconnectAlert | null
+  /**
+   * Null until the disconnect alert's AlertCleared; then the devices that
+   * were DISCONNECTED at the clear, by that status's last_seen_at. The
+   * workers key the alert per patient, so one device's return clears it
+   * while another may still be silent: it's kept while one of these is (see
+   * disconnectAlert). A status doesn't say whose device it is, so this holds
+   * every device the feed had flagged, not just the patient's.
+   */
+  silentAtClear: Map<string, number> | null
 }
 
 const metricKeys: Partial<Record<Metric, VitalKey>> = {
@@ -139,15 +149,38 @@ export class WardState {
 
   /**
    * The subscribe reply's open alerts, the latest of each open condition of
-   * the covered patients. They replace every alert held: one missed in a
-   * reconnect gap may have closed since. Events after the reply are newer.
+   * the patients it covers (`patientIds`). They replace those patients'
+   * alerts, since one missed in a reconnect gap may have closed since, and
+   * others opened; alerts still open are kept as they are. A disconnect
+   * alert the reply doesn't list is cleared as its AlertCleared would be
+   * (see silentAtClear). Events after the reply are newer.
+   *
+   * The reply covers the page's whole subscription, so a patient it doesn't
+   * cover has left it (moved to another ward, say): no clear will come for
+   * their alerts, and with no expiry here to fall back on (unlike the mobile
+   * app), everything held for them is dropped. Their tile then shows they're
+   * not live (see seen) until an event for them arrives.
    */
-  replaceAlerts(openAlerts: Alert[], now: number) {
-    for (const p of this.patients.values()) {
-      p.alerts.clear()
-      p.disconnect = null
+  replaceAlerts(patientIds: string[], openAlerts: Alert[], now: number) {
+    const covered = new Set(patientIds)
+    const open = openAlerts.filter((a) => covered.has(a.patientId))
+    const ids = new Set(open.map((a) => a.alertId))
+    for (const [id, p] of this.patients) {
+      if (!covered.has(id)) {
+        this.patients.delete(id)
+        continue
+      }
+      for (const [key, a] of p.alerts) {
+        if (!ids.has(a.id)) p.alerts.delete(key)
+      }
+      if (p.disconnect && !ids.has(p.disconnect.id)) this.clearDisconnect(p)
     }
-    for (const a of openAlerts) {
+    for (const a of open) {
+      const p = this.patients.get(a.patientId)
+      const held =
+        (p?.disconnect?.id === a.alertId && p.silentAtClear === null) ||
+        [...(p?.alerts.values() ?? [])].some((h) => h.id === a.alertId)
+      if (held) continue
       const detectedAt = detectedAtOf(a)
       this.applyAlert(a, now, Math.min(now, detectedAt ?? now))
     }
@@ -193,7 +226,13 @@ export class WardState {
   private patient(id: string): PatientLive {
     let p = this.patients.get(id)
     if (!p) {
-      p = { latest: null, lastFrameAt: null, alerts: new Map(), disconnect: null }
+      p = {
+        latest: null,
+        lastFrameAt: null,
+        alerts: new Map(),
+        disconnect: null,
+        silentAtClear: null,
+      }
       this.patients.set(id, p)
     }
     return p
@@ -236,7 +275,10 @@ export class WardState {
     const detectedAt = detectedAtOf(alert)
     const p = this.patient(alert.patientId)
     if (alert.metric === Metric.DEVICE_CONNECTION) {
-      if (!supersedes(detectedAt, p.disconnect)) return
+      // A cleared one doesn't hold up an older alert: that may be about
+      // another device, still silent (detected_at is the clock of whichever
+      // worker raised it).
+      if (!supersedes(detectedAt, p.silentAtClear === null ? p.disconnect : null)) return
       p.disconnect = {
         id: alert.alertId,
         patientId: alert.patientId,
@@ -249,6 +291,7 @@ export class WardState {
         raisedAt,
         detectedAt,
       }
+      p.silentAtClear = null
       return
     }
     const metric = metricKeys[alert.metric]
@@ -275,7 +318,7 @@ export class WardState {
     const p = this.patients.get(clear.patientId)
     if (!p) return
     if (p.disconnect?.id === clear.alertId) {
-      p.disconnect = null
+      this.clearDisconnect(p)
       return
     }
     for (const [key, a] of p.alerts) {
@@ -283,7 +326,19 @@ export class WardState {
     }
   }
 
-  /** Whether any event has arrived for the patient, so the feed covers them. */
+  /** Ends the patient's disconnect alert, but for the devices silent now (see silentAtClear). */
+  private clearDisconnect(p: PatientLive) {
+    if (p.silentAtClear !== null) return
+    p.silentAtClear = new Map()
+    for (const [id, d] of this.devices) {
+      if (d.status && this.disconnected(id)) p.silentAtClear.set(id, d.status.lastSeenAt)
+    }
+  }
+
+  /**
+   * Whether any event has arrived for the patient since the last subscribe
+   * reply that didn't cover them, so the feed covers them.
+   */
   seen(patientId: string): boolean {
     const p = this.patients.get(patientId)
     return p !== undefined && (p.lastFrameAt !== null || p.alerts.size > 0 || p.disconnect !== null)
@@ -301,14 +356,26 @@ export class WardState {
     return [...this.patients.values()].flatMap((p) => [...p.alerts.values()])
   }
 
-  /** The patient's disconnect alert, until its AlertCleared. */
-  disconnectAlert(patientId: string): DisconnectAlert | null {
-    return this.patients.get(patientId)?.disconnect ?? null
+  /**
+   * The patient's disconnect alert, until its AlertCleared; after it, only
+   * while one of `deviceIds` (the patient's) is still in the silence it was
+   * DISCONNECTED in at the clear, and without the seconds silent.
+   */
+  disconnectAlert(patientId: string, deviceIds: string[]): DisconnectAlert | null {
+    const p = this.patients.get(patientId)
+    if (!p?.disconnect) return null
+    const silent = p.silentAtClear
+    if (silent === null) return p.disconnect
+    const stillSilent = deviceIds.some((id) => {
+      const d = this.devices.get(id)
+      return d?.status != null && this.disconnected(id) && silent.get(id) === d.status.lastSeenAt
+    })
+    return stillSilent ? { ...p.disconnect, silentSeconds: null } : null
   }
 
-  /** Every patient's disconnect alert. */
-  disconnectAlerts(): DisconnectAlert[] {
-    return [...this.patients.values()].flatMap((p) => p.disconnect ?? [])
+  /** Every patient's disconnect alert (see disconnectAlert), given each one's devices. */
+  disconnectAlerts(deviceIds: (patientId: string) => string[]): DisconnectAlert[] {
+    return [...this.patients.keys()].flatMap((id) => this.disconnectAlert(id, deviceIds(id)) ?? [])
   }
 
   /**
@@ -326,7 +393,7 @@ export class WardState {
     wasLive = false,
   ): TileState {
     const alerts: { severity: ActiveAlert['severity'] }[] = this.alerts(patientId)
-    const disconnect = this.disconnectAlert(patientId)
+    const disconnect = this.disconnectAlert(patientId, deviceIds)
     if (disconnect) alerts.push(disconnect)
     if (alerts.some((a) => a.severity === 'critical')) return 'critical'
     if (alerts.some((a) => a.severity === 'warning')) return 'warning'

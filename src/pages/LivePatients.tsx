@@ -92,7 +92,10 @@ function PatientsView({ patients, ward, dropped, live }: ViewProps & { live: Liv
         )}
       </div>
       <AlertsPanel
-        alerts={[...live.state.allAlerts(), ...live.state.disconnectAlerts()]}
+        alerts={[
+          ...live.state.allAlerts(),
+          ...live.state.disconnectAlerts((id) => byId.get(id)?.device_ids ?? []),
+        ]}
         byId={byId}
         now={live.now}
       />
@@ -152,7 +155,7 @@ function PatientTile({ patient, live }: { patient: Patient; live: LiveWard }) {
   const notLive =
     live.covered !== null && !live.covered.has(patient.id) && !live.state.seen(patient.id)
   const shown = notLive ? 'waiting' : state
-  const disconnect = live.state.disconnectAlert(patient.id)
+  const disconnect = live.state.disconnectAlert(patient.id, patient.device_ids)
   const name = patient.display_name || patient.id
   const label = notLive ? 'Not live' : stateLabels[shown]
   return (
