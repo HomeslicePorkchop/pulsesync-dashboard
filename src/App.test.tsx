@@ -1,6 +1,57 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { emptyHistoryRoutes, fakeAuth, json, nurse, renderApp } from './test/helpers'
+import { emptyHistoryRoutes, fakeAuth, flushEffects, json, nurse, renderApp } from './test/helpers'
+
+const observers: MutationObserver[] = []
+afterEach(() => observers.splice(0).forEach((o) => o.disconnect()))
+
+/**
+ * The text of every node added to or removed from the page from now on, and
+ * of every text changed in place, before and after, to tell what was ever
+ * shown. Records are read only once delivered (jsdom does so in a microtask),
+ * so text replaced in the meantime is caught as the old value or the removed
+ * node.
+ */
+function recordShown() {
+  const shown: string[] = []
+  const take = (r: MutationRecord) => {
+    if (r.type === 'characterData') shown.push(r.oldValue ?? '', r.target.textContent ?? '')
+    else [...r.addedNodes, ...r.removedNodes].forEach((n) => shown.push(n.textContent ?? ''))
+  }
+  const observer = new MutationObserver((records) => records.forEach(take))
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    characterDataOldValue: true,
+  })
+  observers.push(observer)
+  return (text: string) => {
+    observer.takeRecords().forEach(take)
+    return shown.some((t) => t.includes(text))
+  }
+}
+
+/**
+ * A handler that answers only once `release` is called (every call so far);
+ * `reached` once it's first asked. `release` then lets the app take the reply
+ * in, waiting as long as flushEffects does (a bounded number of turns), since
+ * there's nothing on the page to wait for.
+ */
+function held(answer: () => Response) {
+  const waiting: (() => void)[] = []
+  let reach = () => {}
+  const reached = new Promise<void>((resolve) => (reach = resolve))
+  const handler = () => {
+    reach()
+    return new Promise<Response>((resolve) => waiting.push(() => resolve(answer())))
+  }
+  const release = async () => {
+    await act(async () => waiting.splice(0).forEach((answerNow) => answerNow()))
+    await flushEffects(() => false)
+  }
+  return { handler, reached, release }
+}
 
 const emptyWard = {
   'GET /v1/wards': () => json({ wards: [], unassigned: 0 }),
@@ -91,6 +142,53 @@ describe('staff check', () => {
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
     expect(auth.backend.signOut).not.toHaveBeenCalled()
   })
+
+  it('offers to sign out, not to try again, when the session is rejected', async () => {
+    const { auth } = renderApp({
+      routes: {
+        'GET /v1/me': () => json({ error: 'unauthenticated', message: 'bad token' }, 401),
+      },
+    })
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Your session was rejected. Sign out and sign in again.')
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Ward overview' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    expect(auth.backend.signOut).toHaveBeenCalled()
+  })
+
+  it('checks again for another user signed in in its place, never showing the first as them', async () => {
+    const doctor = { uid: 'uid-doctor', email: 'doctor@example.com' }
+    const nurseMe = held(() => json({ uid: nurse.uid, email: nurse.email, role: 'clinician' }))
+    const asked: string[] = []
+    const { auth } = renderApp({
+      routes: {
+        ...emptyWard,
+        'GET /v1/me': (request: Request) => {
+          const token = request.headers.get('Authorization') ?? ''
+          asked.push(token)
+          return token.endsWith(doctor.uid)
+            ? json({ uid: doctor.uid, email: doctor.email, role: 'viewer' })
+            : nurseMe.handler()
+        },
+      },
+    })
+    await nurseMe.reached
+    // Another user, without signing out in between (say, in another tab),
+    // while the first one's check is still on its way.
+    const everShown = recordShown()
+    act(() => auth.setUser(doctor))
+    const header = await screen.findByRole('banner')
+    expect(await within(header).findByText(doctor.email)).toBeInTheDocument()
+    expect(within(header).getByText('viewer')).toBeInTheDocument()
+    await nurseMe.release()
+    expect(within(screen.getByRole('banner')).getByText(doctor.email)).toBeInTheDocument()
+    // One request each: StrictMode's first, aborted before it's sent, never
+    // reaches the server (renderApp's fetch), as in a browser.
+    expect(asked).toEqual([`Bearer token-for-${nurse.uid}`, `Bearer token-for-${doctor.uid}`])
+    expect(everShown(nurse.email!)).toBe(false)
+    expect(everShown('clinician')).toBe(false)
+  })
 })
 
 describe('ward overview', () => {
@@ -159,6 +257,30 @@ describe('patient detail', () => {
     })
     expect(await screen.findByRole('heading', { name: 'Ada' })).toBeInTheDocument()
     expect(screen.getByText('d1, d2')).toBeInTheDocument()
+  })
+
+  it('shows the patient moved to, never the one left while it was loading', async () => {
+    const ada = held(() => json({ id: 'p1', display_name: 'Ada', ward: 'ICU', device_ids: [] }))
+    const bo = held(() => json({ id: 'p2', display_name: 'Bo', ward: 'ICU', device_ids: [] }))
+    const { navigate } = renderApp({
+      path: '/patients/p1',
+      routes: {
+        ...emptyHistoryRoutes('p1', 'ICU'),
+        ...emptyHistoryRoutes('p2', 'ICU'),
+        'GET /v1/patients/p1': ada.handler,
+        'GET /v1/patients/p2': bo.handler,
+      },
+    })
+    await ada.reached
+    const everShown = recordShown()
+    await navigate('/patients/p2')
+    await bo.reached
+    // The first patient's reply lands while the second's is still on its way.
+    await ada.release()
+    expect(screen.getByText('Loading patient…')).toBeInTheDocument()
+    await bo.release()
+    expect(await screen.findByRole('heading', { name: 'Bo' })).toBeInTheDocument()
+    expect(everShown('Ada')).toBe(false)
   })
 
   it("says when there's no such patient", async () => {
@@ -271,7 +393,7 @@ describe('a page that fails to render', () => {
 
   it('puts focus back after a failed retry under StrictMode too, as in production', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    renderApp({ routes: brokenWard, strict: true })
+    renderApp({ routes: brokenWard })
 
     await userEvent.click(await screen.findByRole('button', { name: 'Try again' }))
     await screen.findByRole('heading', { name: 'Something went wrong' })
