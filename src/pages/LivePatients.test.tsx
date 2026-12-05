@@ -1,5 +1,7 @@
 import { act, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { PagingError } from '../api/client'
+import { maxPatientPages } from '../api/patients'
 import { emptyHistoryRoutes, flushEffects, json, noSocket, renderApp } from '../test/helpers'
 
 const second = 1000
@@ -655,5 +657,150 @@ describe('live patients with no ward', () => {
       routes: { 'GET /v1/patients': () => json({ error: 'internal', message: 'x' }, 500) },
     })
     expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load the patients.")
+  })
+})
+
+describe('patients over several pages', () => {
+  // Pages in the server's order, which isn't JS string order ('b' > 'B').
+  const pages = [
+    [
+      { id: 'b', display_name: 'Bea', ward: 'ICU', device_ids: [] },
+      { id: 'B', display_name: 'Ben', ward: 'ICU', device_ids: [] },
+    ],
+    [{ id: 'c', display_name: 'Cal', ward: 'ICU', device_ids: [] }],
+    [{ id: 'C', display_name: 'Cat', ward: 'ICU', device_ids: [] }],
+  ]
+  const names = ['Bea', 'Ben', 'Cal', 'Cat']
+  /** Answers page n+1 to `after=page-n`, with `next` null on the last. */
+  function paged(ward: string | null) {
+    return (request: Request) => {
+      const after = new URL(request.url).searchParams.get('after')
+      const n = after === null ? 0 : Number(after.replace('page-', '')) + 1
+      return json({
+        patients: pages[n].map((p) => ({ ...p, ward })),
+        next: n < pages.length - 1 ? `page-${n}` : null,
+      })
+    }
+  }
+  function asked(fetch: ReturnType<typeof renderApp>['fetch']) {
+    return fetch.mock.calls
+      .map(([r]) => new URL(r.url))
+      .filter((u) => u.pathname === '/v1/patients')
+      .map((u) => u.search)
+  }
+  function shown() {
+    return screen.getAllByRole('listitem', { name: /:/ }).map((t) => t.ariaLabel!.split(':')[0])
+  }
+
+  it('shows every page of a ward, once each, in the server’s order', async () => {
+    const { fetch } = renderApp({
+      path: '/wards/ICU',
+      routes: { ...routes, 'GET /v1/patients': paged('ICU') },
+    })
+    await screen.findByRole('listitem', { name: /^Cat:/ })
+    expect(shown()).toEqual(names)
+    // Nothing more once `next` is null.
+    await flushEffects(() => false)
+    expect(asked(fetch)).toEqual(['?ward=ICU', '?ward=ICU&after=page-0', '?ward=ICU&after=page-1'])
+  })
+
+  it('shows every page of patients with no ward, once each, in the server’s order', async () => {
+    const { fetch } = renderApp({
+      path: '/unassigned',
+      routes: { 'GET /v1/patients': paged(null) },
+    })
+    await screen.findByRole('listitem', { name: /^Cat:/ })
+    expect(shown()).toEqual(names)
+    await flushEffects(() => false)
+    expect(asked(fetch)).toEqual([
+      '?unassigned=true',
+      '?unassigned=true&after=page-0',
+      '?unassigned=true&after=page-1',
+    ])
+  })
+
+  it('makes one request when the first page is the last', async () => {
+    const { fetch } = renderApp({
+      path: '/unassigned',
+      routes: {
+        'GET /v1/patients': () => json({ patients: [{ ...pages[2][0], ward: null }], next: null }),
+      },
+    })
+    await screen.findByRole('listitem', { name: /^Cat:/ })
+    await flushEffects(() => false)
+    expect(asked(fetch)).toEqual(['?unassigned=true'])
+  })
+
+  /**
+   * Renders the ward page with `next(after)` as each page's `next`, and waits
+   * for its error. Past the cap the fake server fails instead, so a page that
+   * would go on forever fails the test rather than hanging it: the replies come
+   * as microtasks, which the test's timeout can't interrupt.
+   */
+  async function endless(next: (after: string | null) => string) {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let served = 0
+    const app = renderApp({
+      path: '/wards/ICU',
+      routes: {
+        ...routes,
+        'GET /v1/patients': (request: Request) =>
+          ++served > maxPatientPages
+            ? json({ error: 'internal', message: 'paged too far' }, 500)
+            : json({
+                patients: pages[0],
+                next: next(new URL(request.url).searchParams.get('after')),
+              }),
+      },
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Couldn't load the patients. The server's list never came to an end",
+    )
+    expect(consoleError).toHaveBeenCalledWith(expect.any(PagingError))
+    // The cursor, which may hold a patient's ID, stays out of the error.
+    const error = consoleError.mock.calls.flat().find((e) => e instanceof PagingError)
+    expect(String(error)).not.toContain('cursor-')
+    return app
+  }
+
+  it('stops with an error, not forever, when the cursor doesn’t move on', async () => {
+    const { fetch } = await endless(() => 'cursor-same')
+    expect(asked(fetch)).toEqual(['?ward=ICU', '?ward=ICU&after=cursor-same'])
+  })
+
+  it('stops with an error when the cursors go round in a loop', async () => {
+    const { fetch } = await endless((after) => (after === 'cursor-a' ? 'cursor-b' : 'cursor-a'))
+    expect(asked(fetch)).toEqual([
+      '?ward=ICU',
+      '?ward=ICU&after=cursor-a',
+      '?ward=ICU&after=cursor-b',
+    ])
+  })
+
+  it(`stops with an error after ${maxPatientPages} pages`, async () => {
+    const { fetch } = await endless((after) => `cursor-${Number(after?.slice(7) ?? 0) + 1}`)
+    expect(asked(fetch)).toHaveLength(maxPatientPages)
+  })
+
+  it('asks for no more pages once the user leaves the page', async () => {
+    let answer = () => {}
+    const { fetch, navigate } = renderApp({
+      path: '/wards/ICU',
+      routes: {
+        ...routes,
+        'GET /v1/patients': (request: Request) => {
+          const reply = paged('ICU')(request)
+          if (!new URL(request.url).searchParams.has('after')) return reply
+          return new Promise<Response>((resolve) => (answer = () => resolve(reply)))
+        },
+      },
+    })
+    await flushEffects(() => asked(fetch).length === 2)
+    expect(asked(fetch)).toEqual(['?ward=ICU', '?ward=ICU&after=page-0'])
+    await navigate('/settings')
+    await act(async () => answer())
+    await flushEffects(() => false)
+    expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument()
+    expect(asked(fetch)).toEqual(['?ward=ICU', '?ward=ICU&after=page-0'])
   })
 })

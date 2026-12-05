@@ -41,6 +41,14 @@ export class AuthTokenError extends Error {
   }
 }
 
+/** A paged list whose pages didn't come to an end (a server fault), so paging stopped. */
+export class PagingError extends Error {
+  constructor(path: string) {
+    super(`${path} kept paging`)
+    this.name = 'PagingError'
+  }
+}
+
 /** An API reply other than 2xx. `code` is the API's stable error code, if it sent one. */
 export class ApiError extends Error {
   readonly status: number
