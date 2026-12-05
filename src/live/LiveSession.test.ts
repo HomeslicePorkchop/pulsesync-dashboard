@@ -166,6 +166,79 @@ describe('LiveSession', () => {
     }
   })
 
+  it('sends one subscribe a second for a burst of page changes, and each reply to its pages', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = fakeLive(async () => 'tok', { subscribeIntervalMs: 1_000 })
+      const session = new LiveSession(live.createFeed)
+      session.start()
+      const first = listener()
+      let leave = session.register({ wards: ['W0'], patientIds: [] }, first)
+      await Promise.resolve()
+      live.socket.open()
+      await vi.advanceTimersByTimeAsync(0)
+      live.socket.receive({ subscribed: {} })
+      const pages = [first]
+      for (let i = 1; i <= 5; i++) {
+        await vi.advanceTimersByTimeAsync(100)
+        leave()
+        const page = listener()
+        pages.push(page)
+        leave = session.register({ wards: [`W${i}`], patientIds: [] }, page)
+      }
+      await vi.advanceTimersByTimeAsync(0)
+      expect(subscribes(live.socket.sent)).toEqual([{ subscribe: { wards: ['W0'] } }])
+      await vi.advanceTimersByTimeAsync(500)
+      expect(subscribes(live.socket.sent)).toEqual([
+        { subscribe: { wards: ['W0'] } },
+        { subscribe: { wards: ['W5'] } },
+      ])
+      live.socket.receive({ subscribed: { patientIds: ['p0'] } })
+      live.socket.receive({ subscribed: { patientIds: ['p5'] } })
+      // The pages left meanwhile hear nothing; the last one hears its own reply.
+      expect(pages.slice(0, 5).map((p) => p.onSubscribed.mock.calls.length)).toEqual([
+        0, 0, 0, 0, 0,
+      ])
+      expect(pages[5].onSubscribed.mock.calls).toEqual([[['p5'], []]])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('tries again for the pages open now when the API rejects a subscription they replaced', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const live = fakeLive(async () => 'tok', { subscribeIntervalMs: 1_000 })
+      const session = new LiveSession(live.createFeed)
+      session.start()
+      const leave = session.register({ wards: ['X'], patientIds: [] }, listener())
+      await Promise.resolve()
+      live.socket.open()
+      await vi.advanceTimersByTimeAsync(0)
+      live.socket.receive({ subscribed: {} })
+      await vi.advanceTimersByTimeAsync(300)
+      leave()
+      const next = listener()
+      session.register({ wards: ['Y'], patientIds: [] }, next)
+      await vi.advanceTimersByTimeAsync(200)
+      // X is rejected while Y waits to be sent: Y is tried on a new connection.
+      live.socket.serverClose(4400)
+      expect(next.statuses).toEqual(['live', 'rejected', 'connecting'])
+      expect(live.sockets).toHaveLength(2)
+      live.socket.open()
+      await vi.advanceTimersByTimeAsync(0)
+      live.socket.receive({ subscribed: {} })
+      expect(subscribes(live.socket.sent)).toEqual([{ subscribe: { wards: ['Y'] } }])
+      // Y rejected in turn: not again.
+      live.socket.serverClose(4400)
+      expect(live.sockets).toHaveLength(2)
+      expect(next.statuses.at(-1)).toBe('rejected')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('tries again for another subscription after the API rejected one, but not the same, nor after a 4403', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const t = setup()

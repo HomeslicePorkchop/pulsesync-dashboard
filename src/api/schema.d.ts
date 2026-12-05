@@ -173,12 +173,11 @@ export interface paths {
      *     (404 otherwise). Both bounds are required (null for none), and must
      *     be plausible for the metric, as for a patient override. The change is
      *     audited, and the stream workers apply it within about a second.
-     *     The edit can be made conditional on the rule in force being the one
-     *     the client loaded (`expected_min` and `expected_max` together, and/or
-     *     `expected_updated_at`, from the rule as `GET` returned it). If it has
-     *     changed since, the reply is 409 `stale_threshold` and nothing changes.
-     *     Without them the edit is unconditional; they'll become required once
-     *     the dashboard sends them.
+     *     The edit is conditional on the rule in force being the one the client
+     *     loaded: it must send `expected_min` and `expected_max` together,
+     *     and/or `expected_updated_at`, from the rule as `GET` returned it
+     *     (400 `invalid_threshold` without them). If the rule has changed
+     *     since, the reply is 409 `stale_threshold` and nothing changes.
      */
     put: operations['setWardThreshold']
     post?: never
@@ -186,9 +185,10 @@ export interface paths {
      * Remove a ward's default for a rule (clinicians only)
      * @description The global default applies to the ward's patients again. The change
      *     is audited.
-     *     The same expected values as a `PUT`'s make it conditional on the rule
-     *     being reset still being the one the client loaded, as query
-     *     parameters (`null` for no bound): otherwise 409 `stale_threshold`.
+     *     It needs the same expected values as a `PUT`, as query parameters
+     *     (`null` for no bound; 400 `invalid_threshold` without them): the
+     *     rule being reset must still be the one the client loaded, otherwise
+     *     409 `stale_threshold`.
      */
     delete: operations['resetWardThreshold']
     options?: never
@@ -335,12 +335,11 @@ export interface paths {
      *     Bounds are exclusive and must be plausible for the metric (heart rate
      *     0–300 bpm, SpO2 0–100 %, temperature 25–45 °C). The change is
      *     audited, and the stream workers apply it within about a second.
-     *     The edit can be made conditional on the rule in force being the one
-     *     the client loaded (`expected_min` and `expected_max` together, and/or
-     *     `expected_updated_at`, from the rule as `GET` returned it). If it has
-     *     changed since, the reply is 409 `stale_threshold` and nothing changes.
-     *     Without them the edit is unconditional; they'll become required once
-     *     the dashboard sends them.
+     *     The edit is conditional on the rule in force being the one the client
+     *     loaded: it must send `expected_min` and `expected_max` together,
+     *     and/or `expected_updated_at`, from the rule as `GET` returned it
+     *     (400 `invalid_threshold` without them). If the rule has changed
+     *     since, the reply is 409 `stale_threshold` and nothing changes.
      */
     put: operations['setPatientThreshold']
     post?: never
@@ -348,9 +347,10 @@ export interface paths {
      * Remove a patient's override (clinicians only)
      * @description Their ward's default for the rule applies again if it has one,
      *     otherwise the global default. The change is audited.
-     *     The same expected values as a `PUT`'s make it conditional on the rule
-     *     being reset still being the one the client loaded, as query
-     *     parameters (`null` for no bound): otherwise 409 `stale_threshold`.
+     *     It needs the same expected values as a `PUT`, as query parameters
+     *     (`null` for no bound; 400 `invalid_threshold` without them): the
+     *     rule being reset must still be the one the client loaded, otherwise
+     *     409 `stale_threshold`.
      */
     delete: operations['resetPatientThreshold']
     options?: never
@@ -422,6 +422,39 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/v1/patients/{id}/alerts': {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        id: components['parameters']['PatientID']
+      }
+      cookie?: never
+    }
+    /**
+     * A patient's past alerts
+     * @description The alerts raised for the patient, newest first, by when the workers
+     *     detected them (`detected_at`), from `from` (inclusive) to `to`
+     *     (exclusive). Each alert is listed once, however often it was
+     *     delivered or pushed. Alerts are kept for 30 days by their frame's
+     *     `sent_at`, like telemetry.
+     *
+     *     At most `limit` alerts come back. If there are more, `next` is set:
+     *     pass it as `before`, with the same `from` and `to` (the reply's, when
+     *     they were left out), for the next page. Alerts stored meanwhile don't
+     *     shift the pages. The persist service stores an alert within about a
+     *     second of the workers raising it, so the newest may not be listed
+     *     yet: the live feed has them first.
+     */
+    get: operations['listPatientAlerts']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/v1/live': {
     parameters: {
       query?: never
@@ -449,7 +482,7 @@ export type webhooks = Record<string, never>
 export interface components {
   schemas: {
     Error: {
-      /** @description A stable code, e.g. unauthenticated, forbidden, not_found, invalid_threshold, stale_threshold, no_default, invalid_range, invalid_token_registration, invalid_follows, unknown_follows, invalid_receipts, internal, unavailable, busy */
+      /** @description A stable code, e.g. unauthenticated, forbidden, not_found, invalid_threshold, stale_threshold, no_default, invalid_range, invalid_filter, invalid_limit, invalid_cursor, invalid_token_registration, invalid_follows, unknown_follows, invalid_receipts, internal, unavailable, busy */
       error: string
       /** @description For people; may change */
       message: string
@@ -468,6 +501,7 @@ export interface components {
     Patient: {
       id: string
       display_name: string
+      /** @description The patient's ward (1 to 128 bytes of UTF-8), or null for none */
       ward: string | null
       device_ids: string[]
     }
@@ -526,6 +560,36 @@ export interface components {
      *     ASCII), with no control or formatting characters
      */
     FollowID: string
+    AlertRecord: {
+      /** @description The live feed's and the push's alert_id */
+      alert_id: string
+      /**
+       * @description device_connection is the device going silent
+       * @enum {string}
+       */
+      metric: 'heart_rate' | 'spo2' | 'temperature' | 'device_connection'
+      severity: components['schemas']['Severity']
+      /**
+       * @description The reading that crossed the threshold, in the metric's unit (the
+       *     average over the window for a windowed rule). For
+       *     device_connection, how long the device had been silent, in seconds.
+       */
+      value: number
+      /** @description The threshold crossed, in the same unit; for device_connection, the heartbeat timeout in seconds */
+      threshold: number
+      /** @description The rule's window; 0 for an instant rule */
+      window_seconds: number
+      /**
+       * Format: date-time
+       * @description When the triggering frame was sent (device clock); for device_connection, the device's last frame before it went silent
+       */
+      sent_at: string
+      /**
+       * Format: date-time
+       * @description When the workers raised the alert
+       */
+      detected_at: string
+    }
     Aggregate: {
       avg: number
       min: number
@@ -1112,10 +1176,23 @@ export interface operations {
   listPatients: {
     parameters: {
       query?: {
-        /** @description Only patients in this ward; empty or left out for all patients */
+        /** @description Only patients in this ward; empty or left out for all patients (`invalid_filter` if it isn't UTF-8 text without NUL) */
         ward?: string
         /** @description If `true`, only patients in no ward; `false`, empty or left out for no such filter. `true` can't be combined with `ward`, even an empty one (400). */
         unassigned?: boolean
+        /**
+         * @description The most patients to return. Left out, a page is the maximum,
+         *     1000: a client that doesn't page gets up to 1000 patients, and
+         *     `next` set when there are more (`invalid_limit` outside 1 to 1000).
+         */
+        limit?: number
+        /**
+         * @description The `next` of an earlier page, with the same `ward` and
+         *     `unassigned`: the patients after that page, in the same order
+         *     (`invalid_cursor` if it isn't one). Patients added meanwhile with
+         *     IDs before it aren't listed.
+         */
+        after?: string
       }
       header?: never
       path?: never
@@ -1123,7 +1200,11 @@ export interface operations {
     }
     requestBody?: never
     responses: {
-      /** @description Patients, by ID */
+      /**
+       * @description Patients in the server's ID order (the database's collation, not
+       *     necessarily byte order; page with `after` rather than sorting
+       *     locally), a page at a time
+       */
       200: {
         headers: {
           [name: string]: unknown
@@ -1131,6 +1212,8 @@ export interface operations {
         content: {
           'application/json': {
             patients: components['schemas']['Patient'][]
+            /** @description Pass as `after` for the next page; null on the last */
+            next: string | null
           }
         }
       }
@@ -1173,7 +1256,7 @@ export interface operations {
   listDevices: {
     parameters: {
       query?: {
-        /** @description Only this patient's devices */
+        /** @description Only this patient's devices (`invalid_filter` if it isn't UTF-8 text without NUL) */
         patient?: string
       }
       header?: never
@@ -1193,6 +1276,7 @@ export interface operations {
           }
         }
       }
+      400: components['responses']['BadRequest']
       401: components['responses']['Unauthenticated']
       403: components['responses']['Forbidden']
       429: components['responses']['TooManyRequests']
@@ -1438,6 +1522,51 @@ export interface operations {
             to: string
             bucket_seconds: number
             points: components['schemas']['HistoryPoint'][]
+          }
+        }
+      }
+      400: components['responses']['BadRequest']
+      401: components['responses']['Unauthenticated']
+      403: components['responses']['Forbidden']
+      404: components['responses']['NotFound']
+      429: components['responses']['TooManyRequests']
+      500: components['responses']['Internal']
+      503: components['responses']['Unavailable']
+    }
+  }
+  listPatientAlerts: {
+    parameters: {
+      query?: {
+        /** @description Start (RFC 3339); default an hour before `to` */
+        from?: string
+        /** @description End (RFC 3339); default now. At most 31 days after `from`. */
+        to?: string
+        limit?: number
+        /** @description The `next` of the previous page */
+        before?: string
+      }
+      header?: never
+      path: {
+        id: components['parameters']['PatientID']
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Alerts, newest first */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': {
+            /** Format: date-time */
+            from: string
+            /** Format: date-time */
+            to: string
+            alerts: components['schemas']['AlertRecord'][]
+            /** @description The next page's `before`; null on the last page */
+            next: string | null
           }
         }
       }

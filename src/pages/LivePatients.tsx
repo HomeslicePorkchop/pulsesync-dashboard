@@ -113,6 +113,14 @@ function ConnectionBanner({ status }: { status: LiveStatus }) {
           Live data interrupted. Reconnecting; values may be out of date.
         </p>
       )
+    case 'limited':
+      return (
+        <p className="notice" role="status">
+          Live data paused: this account is over PulseSync's live-data limits, usually from too many
+          tabs or windows open. Close some; it will reconnect within a minute or two. Values may be
+          out of date.
+        </p>
+      )
     case 'rejected':
       return (
         <p className="error" role="alert">

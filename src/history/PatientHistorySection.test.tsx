@@ -272,6 +272,18 @@ describe('patient vitals history', () => {
     expect(screen.getByText(/Live updates paused while reconnecting/)).toBeInTheDocument()
   })
 
+  it('says when live updates are paused over the account’s limits (4429)', async () => {
+    const { live } = renderApp({ path: '/patients/p1', routes: routes() })
+    await chartsShown()
+    live.socket.open()
+    await act(async () => {})
+    live.socket.receive({ subscribed: {} })
+    live.socket.serverClose(4429)
+    expect(
+      screen.getByText(/Live updates paused: this account is over PulseSync's live-data limits/),
+    ).toBeInTheDocument()
+  })
+
   it('offers to try again when the history can’t be loaded', async () => {
     let calls = 0
     renderApp({
@@ -481,14 +493,14 @@ describe('patient vitals history', () => {
     expect(chart(0).data).toEqual(before[0].data)
   })
 
-  /** Drops the live feed and brings it back, as after an outage. */
-  async function outageAndBack(live: ReturnType<typeof renderApp>['live']) {
+  /** Drops the live feed (with `code`) and brings it back, as after an outage. */
+  async function outageAndBack(live: ReturnType<typeof renderApp>['live'], code = 1006) {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     live.socket.open()
     await act(async () => {})
     live.socket.receive({ subscribed: {} })
-    live.socket.serverClose(1006)
-    act(() => vi.advanceTimersByTime(60_000))
+    live.socket.serverClose(code)
+    act(() => vi.advanceTimersByTime(90_000))
     expect(live.sockets).toHaveLength(2)
     live.socket.open()
     await act(async () => {})
@@ -496,6 +508,13 @@ describe('patient vitals history', () => {
     live.socket.receive({ subscribed: { patientIds: ['p1'] } }) // the subscribe's reply
     vi.useRealTimers()
   }
+
+  it('loads the history again when live updates are back after a pause over the account’s limits', async () => {
+    const { fetch, live } = renderApp({ path: '/patients/p1', routes: routes() })
+    await chartsShown()
+    await outageAndBack(live, 4429)
+    await vi.waitFor(() => expect(telemetryCalls(fetch)).toHaveLength(2))
+  })
 
   it('loads the history again when live updates are back, keeping the charts meanwhile', async () => {
     let release = () => {}

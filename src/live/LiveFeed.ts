@@ -16,6 +16,12 @@ export type LiveStatus =
   | 'live'
   /** The connection dropped; trying again with backoff. */
   | 'reconnecting'
+  /**
+   * Over the API's limits on requests or on the user's live connections
+   * (close code 4429); trying again in a minute or so, until live again or
+   * another failure.
+   */
+  | 'limited'
   /** The user isn't on the staff list (close code 4403); not retried. */
   | 'forbidden'
   /** The server rejected a request (4400) or a message as too big (1009); not retried. */
@@ -52,8 +58,19 @@ export interface LiveFeedOptions {
    * to subscribe(): a newer one may already be on its way.
    */
   onSubscribed?(patientIds: string[], openAlerts: Alert[], subscription: Subscription): void
+  /**
+   * Before the 'rejected' status: the oldest subscription still awaiting a
+   * reply when the server rejected a request, or, with none awaiting, the
+   * one it holds (before any subscribe, the current one, so no retry
+   * follows); never a newer one not yet sent. The server answers in order,
+   * so that's usually the request it rejected; but its close can overtake a
+   * reply it had queued, making it an older one: at worst one retry too many.
+   */
+  onRejected?(subscription: Subscription): void
   createSocket?(url: string): LiveSocket
   random?(): number
+  /** Overrides minSubscribeIntervalMs, for tests. */
+  subscribeIntervalMs?: number
 }
 
 const open = 1
@@ -76,11 +93,25 @@ const refreshRetryMs = 30_000
 const firstRetrySpreadMs = 5_000
 /** When a token's lifetime can't be read, refresh this often. */
 const fallbackRefreshMs = 50 * 60_000
+/**
+ * Send a subscribe at most this often on a connection, the latest after a
+ * wait, so moving quickly between pages stays within the API's limit of one
+ * auth or subscribe a second (in bursts of up to 5). Per connection only: the
+ * user's limit across connections (5 a second) isn't coordinated between tabs.
+ */
+const minSubscribeIntervalMs = 1_000
+/**
+ * After 4429 (over the API's request limits, or too many of the user's
+ * connections), wait at least this long, plus up to half again at random,
+ * before reconnecting, as the API asks.
+ */
+const rateLimitedDelayMs = 60_000
 
 // Close codes from the API (api/openapi.yaml, "Live feed").
 const closeBadRequest = 4400
 const closeUnauthenticated = 4401
 const closeForbidden = 4403
+const closeRateLimited = 4429
 const closeTooBig = 1009
 
 // The API's limits on a subscription (internal/api/live.go in pulsesync-backend).
@@ -106,10 +137,21 @@ export class LiveFeed {
   private sent: Subscription | null = null
   /** What each request awaiting a reply on this socket was answered for, oldest first. */
   private awaiting: Subscription[] = []
+  /** The parts so far of a reply the API split (`more`), until its last. */
+  private parts: { patientIds: string[]; openAlerts: Alert[] } | null = null
+  /**
+   * When the current socket last sent a subscribe, for minSubscribeIntervalMs,
+   * by performance.now(): the wall clock can step back (NTP, a corrected
+   * workstation clock), which would hold page changes back as long.
+   */
+  private subscribedAt = -Infinity
   private stopped = true
   /** Whether the current socket's first auth was acknowledged. */
   private authenticated = false
-  /** When the current socket was acknowledged, for the backoff reset. */
+  /**
+   * When the current socket was acknowledged, for the backoff reset, by
+   * performance.now(): a wall-clock step would misjudge how long it was up.
+   */
   private liveAt = 0
   private attempt = 0
   /** Whether the next reconnect follows a healthy connection (see firstRetrySpreadMs). */
@@ -117,6 +159,7 @@ export class LiveFeed {
   private forceRefresh = false
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined
   private refreshTimer: ReturnType<typeof setTimeout> | undefined
+  private subscribeTimer: ReturnType<typeof setTimeout> | undefined
 
   constructor(options: LiveFeedOptions) {
     this.options = options
@@ -133,6 +176,8 @@ export class LiveFeed {
     this.stopped = true
     clearTimeout(this.reconnectTimer)
     clearTimeout(this.refreshTimer)
+    clearTimeout(this.subscribeTimer)
+    this.subscribeTimer = undefined
     const socket = this.socket
     this.socket = null
     if (socket) {
@@ -142,7 +187,11 @@ export class LiveFeed {
     this.options.onStatus('stopped')
   }
 
-  /** Replaces what the feed receives events for; sent now if authenticated, and on every reconnect. */
+  /**
+   * Replaces what the feed receives events for; sent now if authenticated
+   * (or, within a second of the last, the latest a second after it), and on
+   * every reconnect.
+   */
   subscribe(subscription: Subscription) {
     this.subscription = subscription
     if (this.socket && this.authenticated) this.sendSubscribe(this.socket)
@@ -156,6 +205,10 @@ export class LiveFeed {
     this.authenticated = false
     this.sent = null
     this.awaiting = []
+    this.parts = null
+    this.subscribedAt = -Infinity
+    clearTimeout(this.subscribeTimer)
+    this.subscribeTimer = undefined
 
     socket.onopen = () => void this.authenticate(socket)
     socket.onmessage = (message) => {
@@ -171,17 +224,25 @@ export class LiveFeed {
       }
       const e = event.event
       if (e.case === 'subscribed') {
+        // A reply over 16 KiB comes in parts, every one but the last with
+        // `more`; the reply is all of them together. Other events may come
+        // between parts (telemetry and device status, never alerts).
+        const parts = this.parts ?? { patientIds: [], openAlerts: [] }
+        parts.patientIds.push(...e.value.patientIds)
+        parts.openAlerts.push(...e.value.openAlerts)
+        this.parts = e.value.more ? parts : null
+        if (e.value.more) return
         if (!this.authenticated) {
           // The reply to the first auth: now say what to receive.
           this.authenticated = true
-          this.liveAt = Date.now()
+          this.liveAt = performance.now()
           this.forceRefresh = false
           this.sendSubscribe(socket)
           this.options.onStatus('live')
         } else {
           // A reply to a subscribe or a re-auth, in the order they were sent.
           const answered = this.awaiting.shift() ?? this.sent ?? this.subscription
-          this.options.onSubscribed?.(e.value.patientIds, e.value.openAlerts, answered)
+          this.options.onSubscribed?.(parts.patientIds, parts.openAlerts, answered)
         }
       } else if (e.case !== undefined) {
         this.options.onData(e)
@@ -191,6 +252,8 @@ export class LiveFeed {
       if (this.socket !== socket) return
       this.socket = null
       clearTimeout(this.refreshTimer)
+      clearTimeout(this.subscribeTimer)
+      this.subscribeTimer = undefined
       if (
         event.code === closeForbidden ||
         event.code === closeBadRequest ||
@@ -201,6 +264,7 @@ export class LiveFeed {
         this.stopped = true
         if (event.code !== closeForbidden) {
           console.error('live feed: server rejected a request', event.code, event.reason)
+          this.options.onRejected?.(this.awaiting[0] ?? this.sent ?? this.subscription)
         }
         this.options.onStatus(event.code === closeForbidden ? 'forbidden' : 'rejected')
         return
@@ -208,11 +272,13 @@ export class LiveFeed {
       if (event.code === closeUnauthenticated) this.forceRefresh = true
       // Only a connection that stayed up resets the backoff, so a failure
       // right after auth can't reconnect every second.
-      if (this.authenticated && Date.now() - this.liveAt >= healthyAfterMs) {
+      if (this.authenticated && performance.now() - this.liveAt >= healthyAfterMs) {
         this.attempt = 0
         this.afterHealthy = true
       }
-      this.scheduleReconnect()
+      // 4409 (superseded: this connection had stopped answering pings) is
+      // retried as usual.
+      this.scheduleReconnect(event.code === closeRateLimited)
     }
   }
 
@@ -267,6 +333,22 @@ export class LiveFeed {
   }
 
   private sendSubscribe(socket: LiveSocket) {
+    if (this.subscribeTimer !== undefined) return // the latest goes when it fires
+    const interval = this.options.subscribeIntervalMs ?? minSubscribeIntervalMs
+    const wait = this.subscribedAt + interval - performance.now()
+    if (wait > 0) {
+      // Whatever is the subscription then goes: changes meanwhile coalesce.
+      this.subscribeTimer = setTimeout(() => {
+        this.subscribeTimer = undefined
+        if (this.socket === socket) this.sendSubscribeNow(socket)
+      }, wait)
+      return
+    }
+    this.sendSubscribeNow(socket)
+  }
+
+  private sendSubscribeNow(socket: LiveSocket) {
+    this.subscribedAt = performance.now()
     this.send(socket, { case: 'subscribe', value: this.subscription })
     this.sent = this.subscription
     this.awaiting.push(this.subscription)
@@ -284,20 +366,25 @@ export class LiveFeed {
     socket.send(toJsonString(LiveRequestSchema, create(LiveRequestSchema, { request })))
   }
 
-  private scheduleReconnect() {
+  private scheduleReconnect(rateLimited = false) {
     if (this.stopped) return
     // Exponential backoff with jitter (half fixed, half random), so a ward of
     // PCs behind one address doesn't reconnect in step and hit Kong's
     // per-IP limit on upgrades.
     const random = (this.options.random ?? Math.random)()
     const ceiling = Math.min(maxDelayMs, baseDelayMs * 2 ** this.attempt)
-    const delay = this.afterHealthy
-      ? random * firstRetrySpreadMs
-      : ceiling / 2 + random * (ceiling / 2)
+    const delay = rateLimited
+      ? rateLimitedDelayMs + random * (rateLimitedDelayMs / 2)
+      : this.afterHealthy
+        ? random * firstRetrySpreadMs
+        : ceiling / 2 + random * (ceiling / 2)
     this.afterHealthy = false
     this.attempt++
-    this.options.onStatus('reconnecting')
-    this.reconnectTimer = setTimeout(() => this.connect('reconnecting'), delay)
+    // 'limited' stays through the reconnect, so the reason doesn't flicker
+    // away and back while the account stays over its limits.
+    const status = rateLimited ? 'limited' : 'reconnecting'
+    this.options.onStatus(status)
+    this.reconnectTimer = setTimeout(() => this.connect(status), delay)
   }
 }
 
