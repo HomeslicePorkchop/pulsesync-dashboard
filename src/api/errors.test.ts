@@ -1,4 +1,4 @@
-import { ApiError, AuthTokenError } from './client'
+import { ApiError, AuthTokenError, PagingError } from './client'
 import { describeError, isAccessError } from './errors'
 
 describe('describeError', () => {
@@ -11,6 +11,7 @@ describe('describeError', () => {
     [new ApiError(500, 'internal', 'x'), "couldn't handle the request (500)"],
     [new AuthTokenError(new Error('x')), "Couldn't refresh your sign-in."],
     [new TypeError('Failed to fetch'), "The PulseSync API didn't respond."],
+    [new PagingError('x'), "The server's list never came to an end"],
   ])('describes %o', (error, expected) => {
     const message = describeError(error)
     expect(message).toContain(expected)

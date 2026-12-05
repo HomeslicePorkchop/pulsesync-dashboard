@@ -1,5 +1,5 @@
 import { Link, useLocation } from 'react-router'
-import { unwrap } from '../api/client'
+import { listPatients } from '../api/patients'
 import { useApi } from '../api/useApi'
 import { ThresholdsSection } from '../thresholds/ThresholdsSection'
 import { useRules } from '../thresholds/useRules'
@@ -18,7 +18,7 @@ export function WardPage() {
 /** Keyed by the ward, so another ward starts afresh, with its own live feed. */
 function Ward({ ward }: { ward: string }) {
   const patients = useApi(`ward-patients:${ward}`, (client, signal) =>
-    unwrap(client.GET('/v1/patients', { params: { query: { ward } }, signal })),
+    listPatients(client, { ward }, signal),
   )
   const scope = { kind: 'ward', ward } as const
   const rules = useRules(scope)
@@ -34,12 +34,12 @@ function Ward({ ward }: { ward: string }) {
         <ApiErrorMessage error={patients.error} what="the patients" retry={patients} />
       )}
       {patients.status === 'success' &&
-        (patients.data.patients.length === 0 ? (
+        (patients.data.length === 0 ? (
           // Any name gets an empty list, so a mistyped or made-up ward doesn't
           // look like a quiet live one.
           <p className="notice">No patients are on this ward. Check the ward name.</p>
         ) : (
-          <LivePatients patients={patients.data.patients} ward={ward} />
+          <LivePatients patients={patients.data} ward={ward} />
         ))}
       <ThresholdsSection scope={scope} rules={rules} />
     </section>

@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { Link } from 'react-router'
-import { unwrap } from '../api/client'
+import { listPatients } from '../api/patients'
 import { useApi } from '../api/useApi'
 import { ApiErrorMessage } from './ApiErrorMessage'
 import { LivePatients } from './LivePatients'
@@ -8,11 +8,11 @@ import { LivePatients } from './LivePatients'
 /** Patients in no ward, live. */
 export function UnassignedPage() {
   const patients = useApi('unassigned-patients', (client, signal) =>
-    unwrap(client.GET('/v1/patients', { params: { query: { unassigned: true } }, signal })),
+    listPatients(client, { unassigned: true }, signal),
   )
   // An API from before the unassigned filter ignores it and sends every
   // patient. Memoized, so a re-render here doesn't refit the live subscription.
-  const list = patients.status === 'success' ? patients.data.patients : null
+  const list = patients.status === 'success' ? patients.data : null
   const unassigned = useMemo(() => list?.filter((p) => !p.ward), [list])
   return (
     <section aria-labelledby="unassigned-title">

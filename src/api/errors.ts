@@ -1,4 +1,4 @@
-import { ApiError, AuthTokenError } from './client'
+import { ApiError, AuthTokenError, PagingError } from './client'
 
 /** Whether the error means the user should sign out: the API rejected their token or access. */
 export function isAccessError(error: Error): boolean {
@@ -13,6 +13,9 @@ export function isAccessError(error: Error): boolean {
 export function describeError(error: Error): string {
   if (error instanceof AuthTokenError) {
     return "Couldn't refresh your sign-in. Check your connection, then try again."
+  }
+  if (error instanceof PagingError) {
+    return "The server's list never came to an end, which is a fault on its side. Try again later."
   }
   if (!(error instanceof ApiError)) {
     return "The PulseSync API didn't respond. Check that it's running, then try again."
