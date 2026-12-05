@@ -286,6 +286,14 @@ describe("a ward's live patients", () => {
     expect(tile('Ada')).toHaveTextContent('72 bpm')
   })
 
+  it('says when live data is paused over the account’s limits (4429)', async () => {
+    const { socket } = await live()
+    socket.serverClose(4429)
+    expect(
+      screen.getByText(/^Live data paused: this account is over PulseSync's live-data limits/),
+    ).toHaveRole('status')
+  })
+
   it('says when live data is interrupted, showing tiles as out of date, not normal', async () => {
     const { socket } = await live()
     socket.receive(frame('p1', { heartRateBpm: 72 }))

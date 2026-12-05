@@ -54,8 +54,14 @@ export class FakeSocket implements LiveSocket {
   }
 }
 
-/** A CreateFeed whose sockets are FakeSockets, with tokens from `getToken`. */
-export function fakeLive(getToken: (forceRefresh?: boolean) => Promise<string | null>) {
+/**
+ * A CreateFeed whose sockets are FakeSockets, with tokens from `getToken`.
+ * Subscribes go out at once unless `subscribeIntervalMs` says otherwise.
+ */
+export function fakeLive(
+  getToken: (forceRefresh?: boolean) => Promise<string | null>,
+  { subscribeIntervalMs = 0 } = {},
+) {
   const sockets: FakeSocket[] = []
   const createFeed: CreateFeed = (callbacks) =>
     new LiveFeed({
@@ -68,6 +74,7 @@ export function fakeLive(getToken: (forceRefresh?: boolean) => Promise<string | 
         return socket
       },
       random: () => 0.5,
+      subscribeIntervalMs,
     })
   return {
     createFeed,

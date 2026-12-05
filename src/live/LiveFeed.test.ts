@@ -129,9 +129,241 @@ describe('LiveFeed', () => {
     const t = setup()
     t.feed.start()
     await connect(t)
+    await vi.advanceTimersByTimeAsync(1_000) // since the subscribe after auth
     t.feed.subscribe({ wards: ['Ward B'], patientIds: [] })
     // Protojson leaves out empty lists; the server reads them as empty.
     expect(t.last().sent.at(-1)).toEqual({ subscribe: { wards: ['Ward B'] } })
+  })
+
+  it('sends at most one subscribe a second, the latest, however fast pages change', async () => {
+    const t = setup()
+    const first = { wards: ['ICU'], patientIds: [] }
+    t.feed.subscribe(first)
+    t.feed.start()
+    await connect(t)
+    const later = Array.from({ length: 6 }, (_, i) => ({ wards: [`W${i}`], patientIds: [] }))
+    for (const subscription of later.slice(0, 3)) {
+      await vi.advanceTimersByTimeAsync(100)
+      t.feed.subscribe(subscription)
+    }
+    const subscribes = () => t.last().sent.filter((m) => 'subscribe' in (m as object))
+    expect(subscribes()).toEqual([{ subscribe: { wards: ['ICU'] } }])
+    await vi.advanceTimersByTimeAsync(699)
+    expect(subscribes()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1) // a second after the first
+    expect(subscribes()).toEqual([
+      { subscribe: { wards: ['ICU'] } },
+      { subscribe: { wards: ['W2'] } },
+    ])
+    for (const subscription of later.slice(3)) {
+      await vi.advanceTimersByTimeAsync(300)
+      t.feed.subscribe(subscription)
+    }
+    await vi.advanceTimersByTimeAsync(100)
+    expect(
+      subscribes().map((m) => (m as { subscribe: { wards: string[] } }).subscribe.wards),
+    ).toEqual([['ICU'], ['W2'], ['W5']])
+    // Each reply goes with a subscription that was sent, not one coalesced away.
+    for (let i = 0; i < 3; i++) t.last().receive({ subscribed: {} })
+    expect(t.onSubscribed.mock.calls.map((c) => c[2])).toEqual([first, later[2], later[5]])
+
+    // A subscribe still waiting when the connection drops isn't sent on it,
+    // and the next connection subscribes at once, to the latest.
+    t.feed.subscribe(first)
+    const dropped = t.last()
+    dropped.serverClose(1006)
+    await vi.advanceTimersByTimeAsync(minute)
+    expect(dropped.sent).toHaveLength(4) // the auth and three subscribes
+    await connect(t)
+    expect(t.last().sent).toEqual([{ auth: { token: 'tok' } }, { subscribe: { wards: ['ICU'] } }])
+  })
+
+  it('doesn’t hold a page change back when the clock steps back', async () => {
+    const t = setup()
+    t.feed.start()
+    await connect(t)
+    vi.setSystemTime(Date.now() - 60 * minute) // e.g. a wrong workstation clock corrected
+    await vi.advanceTimersByTimeAsync(500)
+    t.feed.subscribe({ wards: ['ICU'], patientIds: [] })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(t.last().sent.at(-1)).toEqual({ subscribe: { wards: ['ICU'] } })
+  })
+
+  it('pairs a refreshed token’s reply with the subscription sent, not one still waiting', async () => {
+    const iat = Date.now() / 1000
+    const t = setup(jwt({ iat, exp: iat + 3600 }))
+    const first = { wards: ['ICU'], patientIds: [] }
+    t.feed.subscribe(first)
+    t.feed.start()
+    await connect(t)
+    await vi.advanceTimersByTimeAsync(55 * minute - 500) // half a second before the refresh
+    const second = { wards: ['HDU'], patientIds: [] }
+    t.feed.subscribe(second) // sent straight away: the last subscribe was long ago
+    const third = { wards: ['CCU'], patientIds: [] }
+    t.feed.subscribe(third) // waits until a second after the second
+    await vi.advanceTimersByTimeAsync(500) // the refresh, while the third waits
+    expect(t.last().sent.at(-1)).toEqual({ auth: { token: expect.any(String) } })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(t.last().sent.at(-1)).toEqual({ subscribe: { wards: ['CCU'] } })
+    for (let i = 0; i < 4; i++) t.last().receive({ subscribed: {} })
+    expect(t.onSubscribed.mock.calls.map((c) => c[2])).toEqual([first, second, second, third])
+  })
+
+  it('sends nothing after stop, even a subscribe that was waiting', async () => {
+    const t = setup()
+    t.feed.start()
+    await connect(t)
+    t.feed.subscribe({ wards: ['ICU'], patientIds: [] })
+    const socket = t.last()
+    t.feed.stop()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(socket.sent).toHaveLength(2) // the auth and the first subscribe
+  })
+
+  it('collects a reply split into parts, with telemetry between them, into one', async () => {
+    const t = setup()
+    const first = { wards: ['ICU'], patientIds: [] }
+    t.feed.subscribe(first)
+    t.feed.start()
+    await connect(t)
+    await vi.advanceTimersByTimeAsync(1_000)
+    const second = { wards: ['HDU'], patientIds: [] }
+    t.feed.subscribe(second)
+
+    const alert = (id: string, patientId: string) => ({ alertId: id, patientId, value: 85 })
+    t.last().receive({
+      subscribed: { patientIds: ['p1', 'p2'], openAlerts: [alert('a1', 'p1')], more: true },
+    })
+    t.last().receive({ telemetry: { patientId: 'p1', heartRateBpm: 72 } })
+    t.last().receive({
+      subscribed: { patientIds: ['p3'], openAlerts: [alert('a2', 'p2')], more: true },
+    })
+    t.last().receive({ deviceStatus: { deviceId: 'd1', state: 'DEVICE_STATE_ONLINE' } })
+    expect(t.onSubscribed).not.toHaveBeenCalled()
+    t.last().receive({ subscribed: { openAlerts: [alert('a3', 'p3')] } })
+    expect(t.onSubscribed).toHaveBeenCalledTimes(1)
+    expect(t.onSubscribed).toHaveBeenCalledWith(
+      ['p1', 'p2', 'p3'],
+      ['a1', 'a2', 'a3'].map((alertId) => expect.objectContaining({ alertId })),
+      first,
+    )
+    expect(t.onData.mock.calls.map(([d]) => d.case)).toEqual(['telemetry', 'deviceStatus'])
+
+    // The next reply, whole, answers the next request.
+    t.last().receive({ subscribed: { patientIds: ['p8'] } })
+    expect(t.onSubscribed).toHaveBeenCalledTimes(2)
+    expect(t.onSubscribed).toHaveBeenLastCalledWith(['p8'], [], second)
+  })
+
+  it('is authenticated once the first auth’s reply has come in full', async () => {
+    const t = setup()
+    const subscription = { wards: ['ICU'], patientIds: [] }
+    t.feed.subscribe(subscription)
+    t.feed.start()
+    t.last().open()
+    await vi.advanceTimersByTimeAsync(0)
+    t.last().receive({ subscribed: { patientIds: ['p1'], more: true } })
+    t.last().receive({ telemetry: { patientId: 'p1', heartRateBpm: 72 } })
+    t.last().receive({ subscribed: { patientIds: ['p2'], more: true } })
+    expect(t.statuses).toEqual(['connecting'])
+    expect(t.last().sent).toEqual([{ auth: { token: 'tok' } }])
+    t.last().receive({ subscribed: { patientIds: ['p3'] } })
+    expect(t.statuses).toEqual(['connecting', 'live'])
+    expect(t.last().sent[1]).toEqual({ subscribe: { wards: ['ICU'] } })
+    expect(t.onData).toHaveBeenCalledTimes(1)
+    // Its reply is the subscribe's, not a leftover of the auth's.
+    t.last().receive({ subscribed: { patientIds: ['p9'] } })
+    expect(t.onSubscribed.mock.calls).toEqual([[['p9'], [], subscription]])
+  })
+
+  it('collects a refreshed token’s reply in parts, and starts afresh on a new connection', async () => {
+    const iat = Date.now() / 1000
+    const t = setup(jwt({ iat, exp: iat + 3600 }))
+    const subscription = { wards: ['ICU'], patientIds: [] }
+    t.feed.subscribe(subscription)
+    t.feed.start()
+    await connect(t)
+    t.last().receive({ subscribed: { patientIds: ['p1'] } })
+    await vi.advanceTimersByTimeAsync(55 * minute)
+    t.last().receive({ subscribed: { patientIds: ['p1'], more: true } })
+    t.last().receive({ subscribed: { patientIds: ['p2'] } })
+    expect(t.onSubscribed.mock.calls.map((c) => c[0])).toEqual([['p1'], ['p1', 'p2']])
+
+    // A part left over from a dropped connection isn't added to the next one's reply.
+    t.last().receive({ subscribed: { patientIds: ['old'], more: true } })
+    t.last().serverClose(1006)
+    await vi.advanceTimersByTimeAsync(minute)
+    await connect(t)
+    t.last().receive({ subscribed: { patientIds: ['p3'] } })
+    expect(t.onSubscribed).toHaveBeenLastCalledWith(['p3'], [], subscription)
+  })
+
+  it('backs off at least a minute after 4429 (over the API’s limits), then reconnects', async () => {
+    const t = setup()
+    t.feed.start()
+    await connect(t)
+    await vi.advanceTimersByTimeAsync(5 * minute) // healthy, which would otherwise retry within 5 s
+    t.last().serverClose(4429)
+    expect(t.statuses.slice(-2)).toEqual(['live', 'limited'])
+    // random() is 0.5: a minute and a quarter.
+    await vi.advanceTimersByTimeAsync(75_000 - 1)
+    expect(t.sockets).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.sockets).toHaveLength(2)
+    // Still 'limited' while it reconnects, so the reason stays on the page.
+    expect(t.statuses.slice(-2)).toEqual(['limited', 'limited'])
+    await connect(t)
+    expect(t.statuses.slice(-3)).toEqual(['limited', 'limited', 'live'])
+    // Another failure after it is an ordinary one.
+    t.last().serverClose(1006)
+    await vi.advanceTimersByTimeAsync(minute)
+    expect(t.statuses.slice(-3)).toEqual(['live', 'reconnecting', 'reconnecting'])
+  })
+
+  it('backs off a minute after 4429 whatever random() says, and at most a minute and a half', async () => {
+    for (const [random, delay] of [
+      [0, 60_000],
+      [0.999, 89_970],
+    ]) {
+      const sockets: FakeSocket[] = []
+      const feed = new LiveFeed({
+        url: 'ws://x',
+        getToken: async () => 'tok',
+        onData() {},
+        onStatus() {},
+        random: () => random,
+        createSocket: (url) => {
+          const s = new FakeSocket(url)
+          sockets.push(s)
+          return s
+        },
+      })
+      feed.start()
+      sockets[0].serverClose(4429) // e.g. an eleventh connection
+      await vi.advanceTimersByTimeAsync(delay - 1)
+      expect(sockets).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(sockets).toHaveLength(2)
+      feed.stop()
+    }
+  })
+
+  it('reconnects as usual after 4409 (superseded)', async () => {
+    const reconnectDelay = async (code: number) => {
+      const t = setup()
+      t.feed.start()
+      await connect(t)
+      t.last().serverClose(code)
+      expect(t.statuses.at(-1)).toBe('reconnecting')
+      let waited = 0
+      while (t.sockets.length === 1 && waited < 5 * minute) {
+        await vi.advanceTimersByTimeAsync(50)
+        waited += 50
+      }
+      t.feed.stop()
+      return waited
+    }
+    expect(await reconnectDelay(4409)).toBe(await reconnectDelay(1006))
   })
 
   it('reconnects with growing, capped delays, and resubscribes', async () => {
@@ -221,6 +453,99 @@ describe('LiveFeed', () => {
     expect(t.statuses.at(-1)).toBe('rejected')
     await vi.advanceTimersByTimeAsync(5 * minute)
     expect(t.sockets).toHaveLength(1)
+  })
+
+  it('says which subscription a rejected request was for: the oldest awaiting a reply', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const rejectedWith = async (
+      code: number,
+      run: (t: ReturnType<typeof setup>) => Promise<void>,
+    ) => {
+      const onRejected = vi.fn()
+      const t = setup(jwt({ iat: Date.now() / 1000, exp: Date.now() / 1000 + 3600 }))
+      const feed = new LiveFeed({
+        url: 'ws://x',
+        getToken: t.getToken,
+        onData() {},
+        onStatus() {},
+        onRejected,
+        createSocket: (url) => {
+          const s = new FakeSocket(url)
+          t.sockets.push(s)
+          return s
+        },
+      })
+      await run({ ...t, feed })
+      t.last().serverClose(code)
+      return onRejected.mock.calls
+    }
+    const a = { wards: ['A'], patientIds: [] }
+    const b = { wards: ['B'], patientIds: [] }
+    const c = { wards: ['C'], patientIds: [] }
+
+    // The first auth: nothing sent yet but the current subscription.
+    expect(
+      await rejectedWith(1009, async (t) => {
+        t.feed.subscribe(a)
+        t.feed.start()
+        t.last().open()
+        await vi.advanceTimersByTimeAsync(0)
+      }),
+    ).toEqual([[a]])
+    // Two subscribes awaiting replies: the older.
+    expect(
+      await rejectedWith(1009, async (t) => {
+        t.feed.subscribe(a)
+        t.feed.start()
+        await connect(t)
+        await vi.advanceTimersByTimeAsync(1_000)
+        t.feed.subscribe(b)
+      }),
+    ).toEqual([[a]])
+    // A re-auth with a newer subscribe waiting to be sent: the one the server holds.
+    expect(
+      await rejectedWith(4400, async (t) => {
+        t.feed.subscribe(a)
+        t.feed.start()
+        await connect(t)
+        t.last().receive({ subscribed: {} })
+        await vi.advanceTimersByTimeAsync(55 * minute - 500)
+        t.feed.subscribe(b)
+        t.feed.subscribe(c)
+        t.last().receive({ subscribed: {} })
+        await vi.advanceTimersByTimeAsync(500) // the re-auth; c still waits
+      }),
+    ).toEqual([[b]])
+    // Not for 4403: that's about the user, not a request.
+    expect(
+      await rejectedWith(4403, async (t) => {
+        t.feed.start()
+        await connect(t)
+      }),
+    ).toEqual([])
+  })
+
+  it('judges how long a connection was up by elapsed time, not the clock', async () => {
+    const t = setup()
+    t.feed.start()
+    await connect(t)
+    t.last().serverClose(1013)
+    await vi.advanceTimersByTimeAsync(750)
+    await connect(t)
+    // A clock step forward doesn't make a connection that failed at once healthy.
+    vi.setSystemTime(Date.now() + 5 * minute)
+    t.last().serverClose(1013)
+    await vi.advanceTimersByTimeAsync(1_499)
+    expect(t.sockets).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.sockets).toHaveLength(3)
+    // A step back doesn't keep one up 30 s from resetting the backoff (2.5 s, not 3 s).
+    await connect(t)
+    vi.setSystemTime(Date.now() - 5 * minute)
+    await vi.advanceTimersByTimeAsync(30_000)
+    t.last().serverClose(1001)
+    await vi.advanceTimersByTimeAsync(2_500)
+    expect(t.sockets).toHaveLength(4)
   })
 
   it('reconnects with backoff when the token can’t be fetched', async () => {

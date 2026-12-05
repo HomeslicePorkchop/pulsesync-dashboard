@@ -1,7 +1,10 @@
 import { createContext, useContext } from 'react'
 import { LiveFeed, type LiveFeedOptions } from './LiveFeed'
 
-export type FeedCallbacks = Pick<LiveFeedOptions, 'onData' | 'onStatus' | 'onSubscribed'>
+export type FeedCallbacks = Pick<
+  LiveFeedOptions,
+  'onData' | 'onStatus' | 'onSubscribed' | 'onRejected'
+>
 
 /** Makes live-feed connections for the signed-in user (main.tsx sets the URL, token and socket). */
 export type CreateFeed = (callbacks: FeedCallbacks) => LiveFeed

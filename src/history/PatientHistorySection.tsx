@@ -215,7 +215,12 @@ function usePatientLive(store: PatientHistory, onReconnected: () => void) {
     },
     onStatus: (next) => {
       if (next !== 'live') store.setLive(false)
-      if (next === 'live' && previous.current === 'reconnecting') onReconnected()
+      if (
+        next === 'live' &&
+        (previous.current === 'reconnecting' || previous.current === 'limited')
+      ) {
+        onReconnected()
+      }
       previous.current = next
       setStatus(next)
     },
@@ -244,6 +249,8 @@ function liveNote(status: LiveStatus): string {
       return 'Connecting to live updates…'
     case 'reconnecting':
       return 'Live updates paused while reconnecting: the charts may have a gap.'
+    case 'limited':
+      return "Live updates paused: this account is over PulseSync's live-data limits, usually from too many tabs or windows open. Close some; it will reconnect within a minute or two. The charts may have a gap."
     default:
       return 'Live updates are unavailable: the charts show history only.'
   }

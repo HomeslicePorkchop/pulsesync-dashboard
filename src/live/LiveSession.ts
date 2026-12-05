@@ -54,10 +54,10 @@ export class LiveSession {
   private updateQueued = false
   private state: 'idle' | 'started' | 'connected' | 'stopped' = 'idle'
   /**
-   * The subscription sent last, and, once the API has rejected a request,
-   * that one. Several can be awaiting replies, so it may be a newer one than
-   * the API rejected: at worst one retry too many, or one too few, until the
-   * next page opens.
+   * The subscription given to the feed last, and, once the API has rejected
+   * a request, the one it rejected, as the feed says (see onRejected: not a
+   * newer one still waiting to be sent; at worst an older one, for one retry
+   * too many).
    */
   private sent = ''
   private rejected: string | null = null
@@ -69,8 +69,13 @@ export class LiveSession {
       },
       onStatus: (status) => {
         this.status = status
-        if (status === 'rejected') this.rejected = this.sent
         for (const r of [...this.registrations]) r.listener.onStatus(status)
+        // The pages open now may already want another subscription, given
+        // to the feed while the rejected one awaited its reply.
+        if (status === 'rejected') this.retryIfChanged()
+      },
+      onRejected: (subscription) => {
+        this.rejected = JSON.stringify(subscription)
       },
       onSubscribed: (patientIds, openAlerts, subscription) => {
         for (const r of this.sentFor.get(subscription) ?? []) {
@@ -135,6 +140,10 @@ export class LiveSession {
     this.sentFor.set(subscription, new Set(this.registrations))
     this.sent = JSON.stringify(subscription)
     this.feed.subscribe(subscription)
+    this.retryIfChanged()
+  }
+
+  private retryIfChanged() {
     // The API rejected a request (4400, 1009): another subscription, from the
     // pages open now, tries again, as a newly opened page did before the feed
     // was shared. Not the same one, which would be rejected again; not while
