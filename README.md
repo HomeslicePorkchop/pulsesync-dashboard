@@ -35,6 +35,7 @@ The dashboard runs on shared ward PCs, so sign-ins don't outlast their user:
 | `npm run format` / `format:check` | Prettier                                                           |
 | `npm run sync:api -- [ref]`       | Update the API spec from the backend (see below)                   |
 | `npm run deploy`                  | Build and deploy to Firebase Hosting (see Deployment)              |
+| `npm run audit:firebase-cli`      | Check the pinned Firebase CLI for new advisories (see Deployment)  |
 
 CI runs the format check, lint, type check, tests, build and `npm audit` on every pull request and push to `main`, and fails if `src/api/schema.d.ts` doesn't match `api/openapi.yaml`.
 
@@ -55,7 +56,8 @@ npm run deploy
 `npm run deploy` (`scripts/deploy.ts`) checks, then installs the dashboard's dependencies and the Firebase CLI from their lockfiles (`npm ci`), builds with `npm run build`, and uploads `dist/` to `pulsesync-48c25` with `firebase deploy --only hosting`. It refuses to deploy:
 
 - from any branch but `main`, from a working tree with changes, or when `main` doesn't match `origin/main` (or can't be checked against it, say offline);
-- when a setting is missing, or the API URL isn't `https://`.
+- when a setting is missing, or the API URL isn't `https://`;
+- when the Firebase CLI has an advisory that isn't accepted, or can't be audited (see below).
 
 It prints the commit, API URL, Firebase project and app ID it's about to deploy; check they're the ones you expect. The release is labelled with the commit and the API host (Firebase console → Hosting → Release history). It always deploys to the `default` project in `.firebaserc`, whatever `firebase use` says for this folder.
 
@@ -63,7 +65,21 @@ It prints the commit, API URL, Firebase project and app ID it's about to deploy;
 
 The CLI is its own package in `tools/firebase/`, pinned to an exact version with a committed `package-lock.json`, so every package in its dependency tree is fixed and reviewed with the lockfile. It isn't a dependency of the dashboard (or an npm workspace) because its tree has `npm audit` findings that would fail CI's audit, which covers only the root package; see Dependency notes. It's installed without install scripts: they'd only build `re2`'s native addon, which the CLI does without.
 
-To update it, change the version in `tools/firebase/package.json`, then run `npm install --prefix tools/firebase --ignore-scripts` and `npm audit --prefix tools/firebase`, and commit both files.
+To update it, change the version in `tools/firebase/package.json`, run `npm install --prefix tools/firebase --ignore-scripts`, then `npm run audit:firebase-cli` (below). Re-check each note in `tools/firebase/audit-known.json` against the new version, since a note's reasoning (say, that a Hosting deploy never calls `tar`) can stop holding while the advisory's ID stays the same. Then commit the changed files.
+
+**Watching it for advisories.** `npm run audit:firebase-cli` audits `tools/firebase/`'s lockfile against the public npm registry, without installing anything. It fails on any advisory, of any severity, that isn't accepted in `tools/firebase/audit-known.json`, or that's now more severe than when it was accepted. It also fails if npm's report isn't in the format it expects, rather than passing. Each accepted advisory records its package, its severity when accepted, and a note on why it's accepted. The moderate ones accepted with the CLI in #45 weren't assessed individually; their notes say so, and they're accepted only until the next CLI update.
+
+It runs:
+
+- in the Firebase CLI audit workflow (`.github/workflows/firebase-cli-audit.yml`): every Monday; on pull requests and pushes to `main` that touch `tools/firebase/` or the audit scripts; and by hand (Actions → Firebase CLI audit → Run workflow);
+- in `npm run deploy`, which refuses to deploy if it fails or can't run, since the CLI runs with your Firebase login.
+
+When it fails:
+
+1. Update the CLI if a release fixes the advisory.
+2. Otherwise, check whether a Hosting deploy reaches it, and record it in `audit-known.json` with a note saying why it's accepted (or the new severity, for one that became more severe). One that's reached is a reason not to deploy until it's fixed.
+
+It also lists known advisories that are no longer reported, which can then come out of the file. GitHub emails a failed scheduled run to whoever created the workflow, or last changed its `cron` line; turn on Actions failure notifications in your GitHub settings to get them. Scheduled runs only run from `main`, and GitHub can delay or drop them when it's busy. Don't make the workflow a required check: with its path filters it doesn't run on most pull requests, which would then wait for it forever.
 
 ### Settings
 
@@ -154,5 +170,5 @@ It needs the GitHub CLI (`gh`) signed in with read access to the backend repo. C
 
 - **`overrides` in `package.json`: `@grpc/grpc-js` ≥ 1.13.6 under `@firebase/firestore`.** The `firebase` package depends on Firestore, which pins gRPC at `~1.9.0`, a version with two advisories (GHSA-m9gg-hp2v-232j and GHSA-f596-whhp-79r4; see #18). Neither was reachable here: the app imports only `firebase/app` and `firebase/auth`, Firestore's gRPC code is in its Node build alone, and both advisories concern gRPC servers. The override clears `npm audit` all the same. Remove it once `@firebase/firestore` depends on 1.13.6 or later itself. If the app ever uses Firestore, check it works with the overridden gRPC first.
 - **`npm audit` still reports moderate `minimatch` findings** (GHSA-g3hv-75wg-m249) through ESLint and typescript-eslint. They're development tooling only, fed patterns from this repo's own config. They clear once typescript-eslint allows `minimatch` 11 and ESLint is updated.
-- **The Firebase CLI in `tools/firebase/` has `npm audit` findings of its own,** including a high one in `tar` (GHSA-p96f-8xj2-g85p and others), pulled in by `firebase-tools` itself and by `node-gyp` (through `superstatic` → `re2`). Neither affects a Hosting deploy: firebase-tools calls `tar` only to pack source for App Hosting and Cloud Run deploys (`tar.create`), and the advisories concern extracting archives; node-gyp only builds `re2`, which the deploy skips (`--ignore-scripts`). CI doesn't audit `tools/firebase/`; check `npm audit --prefix tools/firebase` when updating the CLI, and update it once a release clears them.
+- **The Firebase CLI in `tools/firebase/` has `npm audit` findings of its own,** including high ones in `tar`, pulled in by `firebase-tools` itself and by `node-gyp` (through `superstatic` → `re2`). Neither affects a Hosting deploy: firebase-tools calls `tar` only to pack source for App Hosting and Cloud Run deploys (`tar.create`), and the advisories concern extracting archives; node-gyp only builds `re2`, which the deploy skips (`--ignore-scripts`). CI's audit doesn't cover `tools/firebase/`; the Firebase CLI audit workflow does, failing only on advisories not listed in `tools/firebase/audit-known.json` (see Deployment). Update the CLI once a release clears them.
 - **CI fails on any high or critical `npm audit` finding** (`npm audit --audit-level=high`), but not on moderate or low ones like these. The audit checks the registry's advisories at run time, so a newly published advisory can fail CI on a pull request or on `main` even when nothing changed dependencies; fix it (an update, or an override like the one above) in its own pull request.

@@ -3,7 +3,9 @@
 // - anything but a clean checkout of main that matches origin/main, so only
 //   reviewed code goes live;
 // - settings the app would refuse at start-up, or an API without HTTPS (the
-//   loopback exception is for development only).
+//   loopback exception is for development only);
+// - a Firebase CLI with an advisory not accepted in tools/firebase/audit-known.json
+//   (it runs with the deployer's Firebase login).
 // The release is labelled with the commit and the API host, since the API URL
 // can come from outside the commit (.env.production.local, the shell).
 // The settings are read as vite.config.ts and `vite build` read them: the
@@ -12,6 +14,7 @@ import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { loadEnv } from 'vite'
 import { loadConfig } from '../src/config.ts'
+import { auditFirebaseCli, unaccepted } from './firebase-cli-audit.ts'
 
 /**
  * The Firebase CLI, installed from tools/firebase's lockfile so its whole
@@ -53,6 +56,14 @@ if (!result.ok) {
   problems.push(...result.problems)
 } else if (new URL(result.config.apiBaseUrl).protocol !== 'https:') {
   problems.push('VITE_API_BASE_URL must use https:// for a deployed build')
+}
+
+try {
+  for (const advisory of unaccepted(auditFirebaseCli())) {
+    problems.push(`Firebase CLI advisory not accepted: ${advisory}`)
+  }
+} catch (error) {
+  problems.push(`Couldn't audit the Firebase CLI: ${firstLine(error)}`)
 }
 
 if (problems.length > 0 || !result.ok) {

@@ -11,6 +11,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "deploy": "node scripts/deploy.ts",
+    "audit:firebase-cli": "node scripts/audit-firebase-cli.ts",
     "typecheck": "tsc -b",
     "lint": "eslint .",
     "format": "prettier --write .",
