@@ -12,7 +12,7 @@ cp .env.example .env.local   # then fill in the Firebase web app's apiKey and ap
 npm run dev                  # http://localhost:5173
 ```
 
-The dev server must stay on port 5173: Kong allows browser requests only from the origins in the backend's `DASHBOARD_ORIGINS` and `API_LIVE_ORIGINS` (`localhost:5173` and `127.0.0.1:5173` by default).
+The dev server must stay on port 5173 (and `npm run preview` uses it too): Kong allows browser requests only from the origins in the backend's `DASHBOARD_ORIGINS` and `API_LIVE_ORIGINS` (`localhost:5173` and `127.0.0.1:5173` by default).
 
 Sign in with a Firebase Auth email and password account. The API also needs the account on its staff list; anyone else sees "No access" after signing in. To add one, run `make seed-staff` in the backend (see its `infra/README.md`).
 
@@ -34,8 +34,76 @@ The dashboard runs on shared ward PCs, so sign-ins don't outlast their user:
 | `npm run typecheck`               | `tsc -b`                                                           |
 | `npm run format` / `format:check` | Prettier                                                           |
 | `npm run sync:api -- [ref]`       | Update the API spec from the backend (see below)                   |
+| `npm run deploy`                  | Build and deploy to Firebase Hosting (see Deployment)              |
 
 CI runs the format check, lint, type check, tests, build and `npm audit` on every pull request and push to `main`, and fails if `src/api/schema.d.ts` doesn't match `api/openapi.yaml`.
+
+## Deployment
+
+The dashboard is hosted on Firebase Hosting in `pulsesync-48c25`, at https://pulsesync-48c25.web.app (and https://pulsesync-48c25.firebaseapp.com). It talks to the back-end on GCP through its HTTPS load balancer (pulsesync-backend#15). Both must be HTTPS: the browser blocks an HTTPS page calling an HTTP API.
+
+Deploys are run by hand, from a clean checkout of `main`, in a POSIX shell (Linux, macOS or WSL):
+
+```sh
+git checkout main && git pull
+npm ci
+npm ci --prefix tools/firebase --ignore-scripts   # the Firebase CLI; npm run deploy also does this
+tools/firebase/node_modules/.bin/firebase login   # once per machine
+npm run deploy
+```
+
+`npm run deploy` (`scripts/deploy.ts`) checks, then installs the dashboard's dependencies and the Firebase CLI from their lockfiles (`npm ci`), builds with `npm run build`, and uploads `dist/` to `pulsesync-48c25` with `firebase deploy --only hosting`. It refuses to deploy:
+
+- from any branch but `main`, from a working tree with changes, or when `main` doesn't match `origin/main` (or can't be checked against it, say offline);
+- when a setting is missing, or the API URL isn't `https://`.
+
+It prints the commit, API URL, Firebase project and app ID it's about to deploy; check they're the ones you expect. The release is labelled with the commit and the API host (Firebase console → Hosting → Release history). It always deploys to the `default` project in `.firebaserc`, whatever `firebase use` says for this folder.
+
+### The Firebase CLI
+
+The CLI is its own package in `tools/firebase/`, pinned to an exact version with a committed `package-lock.json`, so every package in its dependency tree is fixed and reviewed with the lockfile. It isn't a dependency of the dashboard (or an npm workspace) because its tree has `npm audit` findings that would fail CI's audit, which covers only the root package; see Dependency notes. It's installed without install scripts: they'd only build `re2`'s native addon, which the CLI does without.
+
+To update it, change the version in `tools/firebase/package.json`, then run `npm install --prefix tools/firebase --ignore-scripts` and `npm audit --prefix tools/firebase`, and commit both files.
+
+### Settings
+
+A production build reads `.env.production`, which is committed, on top of `.env.local`:
+
+- **`VITE_API_BASE_URL`** (in `.env.production`): the load balancer's URL, such as `https://<ip>.sslip.io`. To point the dashboard at another back-end, change it there, commit, and run `npm run deploy` again. Vite builds the value into the bundle and into the page's Content-Security-Policy, so it only changes with a rebuild.
+- **`VITE_FIREBASE_AUTH_DOMAIN`** and **`VITE_FIREBASE_PROJECT_ID`** (in `.env.production`).
+- **`VITE_FIREBASE_API_KEY`** and **`VITE_FIREBASE_APP_ID`** come from your `.env.local` (see Development). To deploy with different ones, put them in `.env.production.local`. Like every `VITE_*` value the app reads, they end up in the public bundle; they identify the app and aren't secrets.
+
+`.env.production.local` and `VITE_*` variables in the shell override `.env.production` too, but they aren't in the commit; the release label's API host shows when one changed the URL.
+
+The back-end must allow the hosted origins:
+
+```sh
+DASHBOARD_ORIGINS=…,https://pulsesync-48c25.web.app,https://pulsesync-48c25.firebaseapp.com   # CORS
+API_LIVE_ORIGINS=…,pulsesync-48c25.web.app,pulsesync-48c25.firebaseapp.com                   # live feed (host patterns)
+```
+
+`npm run build` uses these settings too. A production build previewed locally can't call the cloud API, since the back-end doesn't allow `localhost` there. To try a build against the local back-end, stop the dev server and build in development mode, which reads `.env`, `.env.local` and `.env.development[.local]` but not `.env.production`: `npx vite build --mode development && npm run preview` (on port 5173, like the dev server).
+
+### Hosting config
+
+`firebase.json` serves `dist/`, and:
+
+- **Every path outside `/assets/` gets `index.html`**, so the app's routes (`/patients/:id` and the rest) load on a reload or a pasted link. A missing file under `/assets/` is a 404 rather than the page.
+- **`/assets/` is cached for a year (`immutable`).** Vite puts a content hash in those file names, so a new build gets new names. Everything else, `index.html` included, is `no-cache`, so a new deploy is picked up on the next load.
+- **Security headers on everything:** HSTS, no framing (`X-Frame-Options: DENY` and `frame-ancestors 'none'`), `nosniff`, and `Referrer-Policy: strict-origin-when-cross-origin`.
+
+A build's `index.html` also carries a Content-Security-Policy `<meta>` tag (`scripts/csp.ts`, added by `vite.config.ts`): scripts, styles and images only from the site itself, and connections only to it, Firebase Auth's sign-in and token endpoints, and the API and its live feed from `VITE_API_BASE_URL`. If the app gains another origin, add it to `scripts/csp.ts`, or the browser blocks it and logs a CSP error in the console. For example:
+
+- **reCAPTCHA on email/password sign-in** (Authentication → Settings → reCAPTCHA): keep it off or in audit mode. If it's enforced, the Firebase SDK loads `https://www.google.com/recaptcha/enterprise.js` on sign-in, which the policy blocks, and sign-in fails. Turning it on needs `https://www.google.com/recaptcha/` and `https://www.gstatic.com/recaptcha/` in `script-src`, and `https://www.google.com/recaptcha/` in `frame-src`.
+- **A sign-in method with a popup or redirect,** such as Google sign-in, needs the auth domain's frames and Google's scripts.
+
+### Firebase console settings
+
+These live in the Firebase and Google Cloud consoles, not in this repo:
+
+- **Restrict the browser API key to the APIs it needs** (Google Cloud console → APIs & Services → Credentials → the key Firebase created for the web app): Identity Toolkit API and Token Service API. Don't add an HTTP-referrer restriction to this key: the back-end's `scripts/firebase-token.sh` uses it without a referrer, and would be refused. A referrer restriction only limits quota abuse anyway, since any non-browser client can send whatever `Referer` it likes; it isn't access control. Use a separate key for the browser if you want one.
+- **Self sign-up** (Authentication → Settings → User actions): turn off "Enable create (sign-up)" so only an admin makes staff accounts, and turn on email enumeration protection. The sign-up setting may need the project upgraded to Firebase Authentication with Identity Platform. Either way, the API's staff list is what keeps other accounts out: an account that isn't on it sees "No access".
+- **Authorized domains** (Authentication → Settings) only govern popup and redirect sign-in and email action links, not email and password sign-in, so they don't restrict this app today. The two hosted domains and `localhost` are there by default.
 
 ## Layout
 
@@ -48,6 +116,8 @@ CI runs the format check, lint, type check, tests, build and `npm audit` on ever
 | `src/pages/`                | The routes: login, ward overview (`/`), patient detail (`/patients/:id`) and settings (`/settings`)                                                                         |
 | `api/`                      | The backend's OpenAPI spec, copied from a pinned backend commit                                                                                                             |
 | `vendor/pulsesync-schemas/` | The backend's generated Protobuf types for the live feed, copied from a pinned backend commit                                                                               |
+| `scripts/`                  | `deploy.ts` (`npm run deploy`), the build's Content-Security-Policy (`csp.ts`) and `sync-api.sh`                                                                            |
+| `tools/firebase/`           | The pinned Firebase CLI used by `npm run deploy` (see Deployment)                                                                                                           |
 
 ## Live data
 
@@ -84,4 +154,5 @@ It needs the GitHub CLI (`gh`) signed in with read access to the backend repo. C
 
 - **`overrides` in `package.json`: `@grpc/grpc-js` ≥ 1.13.6 under `@firebase/firestore`.** The `firebase` package depends on Firestore, which pins gRPC at `~1.9.0`, a version with two advisories (GHSA-m9gg-hp2v-232j and GHSA-f596-whhp-79r4; see #18). Neither was reachable here: the app imports only `firebase/app` and `firebase/auth`, Firestore's gRPC code is in its Node build alone, and both advisories concern gRPC servers. The override clears `npm audit` all the same. Remove it once `@firebase/firestore` depends on 1.13.6 or later itself. If the app ever uses Firestore, check it works with the overridden gRPC first.
 - **`npm audit` still reports moderate `minimatch` findings** (GHSA-g3hv-75wg-m249) through ESLint and typescript-eslint. They're development tooling only, fed patterns from this repo's own config. They clear once typescript-eslint allows `minimatch` 11 and ESLint is updated.
+- **The Firebase CLI in `tools/firebase/` has `npm audit` findings of its own,** including a high one in `tar` (GHSA-p96f-8xj2-g85p and others), pulled in by `firebase-tools` itself and by `node-gyp` (through `superstatic` → `re2`). Neither affects a Hosting deploy: firebase-tools calls `tar` only to pack source for App Hosting and Cloud Run deploys (`tar.create`), and the advisories concern extracting archives; node-gyp only builds `re2`, which the deploy skips (`--ignore-scripts`). CI doesn't audit `tools/firebase/`; check `npm audit --prefix tools/firebase` when updating the CLI, and update it once a release clears them.
 - **CI fails on any high or critical `npm audit` finding** (`npm audit --audit-level=high`), but not on moderate or low ones like these. The audit checks the registry's advisories at run time, so a newly published advisory can fail CI on a pull request or on `main` even when nothing changed dependencies; fix it (an update, or an override like the one above) in its own pull request.

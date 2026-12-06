@@ -20,12 +20,28 @@ const required = [
 const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]'])
 
 /**
+ * The settings Vite built in, named one by one. Vite inlines each
+ * `import.meta.env.X` it sees, but a reference to `import.meta.env` as a whole
+ * inlines every VITE_* variable from the env files and the shell, including
+ * ones the app never reads.
+ */
+function buildEnv(): Record<(typeof required)[number], string | undefined> {
+  return {
+    VITE_API_BASE_URL: import.meta.env.VITE_API_BASE_URL,
+    VITE_FIREBASE_API_KEY: import.meta.env.VITE_FIREBASE_API_KEY,
+    VITE_FIREBASE_AUTH_DOMAIN: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+    VITE_FIREBASE_PROJECT_ID: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+    VITE_FIREBASE_APP_ID: import.meta.env.VITE_FIREBASE_APP_ID,
+  }
+}
+
+/**
  * Reads the app's settings from VITE_* variables (see .env.example). The API
  * gets every request's ID token, so it must use HTTPS unless it's on this
  * machine. That holds in dev mode too: a build run with NODE_ENV=development
  * gets DEV=true, so DEV can't tell the dev server from a deployed bundle.
  */
-export function loadConfig(env: Env = import.meta.env): ConfigResult {
+export function loadConfig(env: Env = buildEnv()): ConfigResult {
   const missing = required.filter((name) => !env[name]?.trim())
   if (missing.length > 0) return { ok: false, problems: missing.map((name) => `${name} isn't set`) }
 

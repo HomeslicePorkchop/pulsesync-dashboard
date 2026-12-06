@@ -1,0 +1,8 @@
+{
+  "name": "pulsesync-dashboard-firebase-tools",
+  "private": true,
+  "description": "The Firebase CLI that `npm run deploy` uses, pinned with its whole dependency tree. Kept out of the root package so its audit findings don't fail CI (see the README's Deployment section).",
+  "dependencies": {
+    "firebase-tools": "15.38.1"
+  }
+}
