@@ -1,0 +1,48 @@
+name: Firebase CLI audit
+
+# Watches the pinned Firebase CLI in tools/firebase for new npm advisories
+# (#46). CI's own npm audit covers only the root package. Fails on any
+# advisory not in tools/firebase/audit-known.json; see the README's
+# Deployment section.
+on:
+  schedule:
+    # Mondays, off the hour: GitHub delays (or drops) scheduled runs at busy
+    # times such as the start of the hour. Failure emails go to whoever
+    # created this workflow, or last changed this line.
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - tools/firebase/**
+      - scripts/audit-firebase-cli.ts
+      - scripts/firebase-cli-audit.ts
+      - scripts/npm-audit.ts
+      - .github/workflows/firebase-cli-audit.yml
+  push:
+    branches: [main]
+    paths:
+      - tools/firebase/**
+      - scripts/audit-firebase-cli.ts
+      - scripts/firebase-cli-audit.ts
+      - scripts/npm-audit.ts
+      - .github/workflows/firebase-cli-audit.yml
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      # Reads tools/firebase/package-lock.json; installs nothing.
+      - name: npm audit (tools/firebase)
+        run: node scripts/audit-firebase-cli.ts
